@@ -3,6 +3,7 @@
 import asyncio
 import socket
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,8 +16,8 @@ from relay.limits import BodyLimit
 from relay.settings import Settings
 
 
-def settings(url: str, **extra: int) -> Settings:
-    return Settings(_env_file=None, database_url=url, **extra)  # type: ignore[arg-type]
+def settings(url: str, **extra: Any) -> Settings:
+    return Settings(_env_file=None, database_url=url, **extra)
 
 
 @pytest.fixture

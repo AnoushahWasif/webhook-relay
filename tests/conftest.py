@@ -47,7 +47,7 @@ def migrated(alembic_config: Config, database_url: str) -> Iterator[Engine]:
 @pytest.fixture
 def engine(migrated: Engine) -> Engine:
     with migrated.begin() as connection:
-        connection.execute(text("TRUNCATE accounts, endpoints, events, deliveries"))
+        connection.execute(text("TRUNCATE accounts CASCADE"))
     return migrated
 
 
