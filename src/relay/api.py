@@ -2,10 +2,10 @@ import logging
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -17,10 +17,11 @@ from sqlalchemy.orm import Session
 
 from relay.accounts import find_account
 from relay.db import make_engine
+from relay.deliveries import resend
 from relay.events import MAX_DEPTH, KeyReused, accept, to_json, too_deep
 from relay.limits import BodyLimit
 from relay.settings import Settings
-from relay.tables import Delivery, Endpoint, Event
+from relay.tables import Attempt, Delivery, Endpoint, Event
 
 log = logging.getLogger("relay.api")
 
@@ -60,6 +61,17 @@ def _no_login(url: HttpUrl) -> HttpUrl:
     return url
 
 
+def _own_delivery(session: Session, account_id: UUID, delivery_id: UUID) -> Delivery:
+    delivery = session.scalar(
+        select(Delivery)
+        .join(Event)
+        .where(Delivery.id == delivery_id, Event.account_id == account_id)
+    )
+    if delivery is None:
+        raise HTTPException(404, "No such delivery")
+    return delivery
+
+
 class NewEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -78,9 +90,28 @@ class EventAccepted(BaseModel):
 
 
 class DeliveryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    event_id: UUID
     endpoint_id: UUID
     status: str
     attempts: int
+    next_attempt_at: datetime
+    last_error: str | None
+
+
+class AttemptOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    started_at: datetime
+    duration_ms: int
+    status_code: int | None
+    error: str | None
+
+
+class DeliveryWithAttempts(DeliveryOut):
+    history: list[AttemptOut]
 
 
 class EventOut(BaseModel):
@@ -88,6 +119,12 @@ class EventOut(BaseModel):
     type: str
     created_at: datetime
     deliveries: list[DeliveryOut]
+
+
+class EndpointChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    active: bool
 
 
 class EndpointOut(BaseModel):
@@ -156,6 +193,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         return [EndpointOut.model_validate(row) for row in rows]
 
+    @app.patch("/v1/endpoints/{endpoint_id}")
+    def change_endpoint(
+        session: Db, account_id: AccountId, endpoint_id: UUID, change: EndpointChange
+    ) -> EndpointOut:
+        endpoint = session.scalar(
+            select(Endpoint).where(Endpoint.id == endpoint_id, Endpoint.account_id == account_id)
+        )
+        if endpoint is None:
+            raise HTTPException(404, "No such endpoint")
+        endpoint.active = change.active
+        session.commit()
+        return EndpointOut.model_validate(endpoint)
+
     @app.post("/v1/events", status_code=202)
     def send_event(
         session: Db,
@@ -191,10 +241,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             id=event.id,
             type=event.type,
             created_at=event.created_at,
-            deliveries=[
-                DeliveryOut(endpoint_id=d.endpoint_id, status=d.status, attempts=d.attempts)
-                for d in deliveries
-            ],
+            deliveries=[DeliveryOut.model_validate(d) for d in deliveries],
         )
+
+    @app.get("/v1/deliveries")
+    def list_deliveries(
+        session: Db,
+        account_id: AccountId,
+        status: Literal["pending", "delivered", "failed"] | None = None,
+        limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    ) -> list[DeliveryOut]:
+        wanted = (
+            select(Delivery)
+            .join(Event)
+            .where(Event.account_id == account_id)
+            .order_by(Delivery.created_at.desc(), Delivery.id)
+            .limit(limit)
+        )
+        if status is not None:
+            wanted = wanted.where(Delivery.status == status)
+        return [DeliveryOut.model_validate(d) for d in session.scalars(wanted)]
+
+    @app.get("/v1/deliveries/{delivery_id}")
+    def show_delivery(
+        session: Db, account_id: AccountId, delivery_id: UUID
+    ) -> DeliveryWithAttempts:
+        delivery = _own_delivery(session, account_id, delivery_id)
+        history = session.scalars(
+            select(Attempt).where(Attempt.delivery_id == delivery_id).order_by(Attempt.started_at)
+        )
+        return DeliveryWithAttempts(
+            **DeliveryOut.model_validate(delivery).model_dump(),
+            history=[AttemptOut.model_validate(a) for a in history],
+        )
+
+    @app.post("/v1/deliveries/{delivery_id}/resend", status_code=202)
+    def resend_delivery(session: Db, account_id: AccountId, delivery_id: UUID) -> DeliveryOut:
+        delivery = _own_delivery(session, account_id, delivery_id)
+        if not session.get_one(Endpoint, delivery.endpoint_id).active:
+            raise HTTPException(409, "Its endpoint is off. Turn it on first")
+        if not resend(session, delivery_id):
+            raise HTTPException(409, "Only a failed delivery can be sent again")
+        session.commit()
+        return DeliveryOut.model_validate(delivery)
 
     return app
