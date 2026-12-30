@@ -7,16 +7,18 @@ license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.20.1",
+    "celery>=5.7.0",
     "fastapi>=0.168.1",
+    "httpx2>=2.18.1",
     "psycopg[binary]>=3.3.9",
     "pydantic-settings>=2.16.4",
+    "redis>=8.2.1",
     "sqlalchemy>=2.1.10",
     "uvicorn>=0.58.0",
 ]
 
 [dependency-groups]
 dev = [
-    "httpx2>=2.18.1",
     "mypy>=2.5.0",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
@@ -48,7 +50,12 @@ select = ["E", "F", "I", "B", "UP", "SIM", "S", "PT", "RUF"]
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
-files = ["src", "tests"]
+files = ["src", "tests", "examples"]
+
+# No type information ships with these.
+[[tool.mypy.overrides]]
+module = ["celery.*", "kombu.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
