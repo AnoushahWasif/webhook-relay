@@ -178,7 +178,10 @@ def post_over_tls(certificate: Path, name: str) -> Outcome:
             connection.settimeout(5)
             try:
                 with context.wrap_socket(connection, server_side=True) as secure:
-                    secure.recv(65_536)
+                    # All of it: closing with something unread resets the connection.
+                    received = b""
+                    while not received.endswith(b"{}"):
+                        received += secure.recv(65_536)
                     secure.sendall(b"HTTP/1.1 204 No Content\r\n\r\n")
             except OSError:  # the client hung up on a wrong certificate
                 pass
