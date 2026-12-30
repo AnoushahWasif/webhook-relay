@@ -119,3 +119,26 @@ def test_the_password_does_not_show_when_settings_are_printed(scheme: str) -> No
     made = settings(f"{scheme}://relay:hunter2@db/x")
     assert made.database_url.get_secret_value() == "postgresql+psycopg://relay:hunter2@db/x"
     assert "hunter2" not in repr(made)
+
+
+@pytest.mark.parametrize("key", ["", "hunter2", "a" * 44, "é" * 44])
+def test_a_key_that_cannot_encrypt_is_refused_and_not_repeated(key: str) -> None:
+    with pytest.raises(ValidationError) as refused:
+        settings("postgresql://db/x", secret_key=key)
+    assert not key or key not in str(refused.value)
+
+
+def test_a_key_is_required(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("RELAY_SECRET_KEY")
+    with pytest.raises(ValidationError, match="secret_key"):
+        settings("postgresql://db/x")
+
+
+def test_allowed_networks_as_written_in_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert settings("postgresql://db/x").allowed_networks == ()
+    monkeypatch.setenv("RELAY_ALLOWED_NETWORKS", "10.1.0.0/16, fd00::/8,")
+    allowed = settings("postgresql://db/x").allowed_networks
+    assert [str(network) for network in allowed] == ["10.1.0.0/16", "fd00::/8"]
+    monkeypatch.setenv("RELAY_ALLOWED_NETWORKS", "10.1.2.3/16")
+    with pytest.raises(ValidationError):
+        settings("postgresql://db/x")

@@ -6,6 +6,7 @@ from uuid import UUID
 import pytest
 from alembic import command
 from alembic.config import Config
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 from sqlalchemy.engine import make_url
@@ -17,6 +18,7 @@ from relay.db import make_engine
 from relay.settings import Settings
 
 URL = os.environ.get("RELAY_TEST_DATABASE_URL")
+os.environ["RELAY_SECRET_KEY"] = Fernet.generate_key().decode()
 
 
 @pytest.fixture(scope="session")
@@ -58,14 +60,18 @@ class Caller:
     headers: dict[str, str] = field(repr=False)
 
     def add_endpoint(self, url: str = "https://example.com/hook") -> str:
+        return self.add_signed_endpoint(url)[0]
+
+    def add_signed_endpoint(self, url: str) -> tuple[str, str]:
         response = self.client.post("/v1/endpoints", json={"url": url}, headers=self.headers)
         assert response.status_code == 201, response.text
-        return str(response.json()["id"])
+        return response.json()["id"], response.json()["secret"]
 
 
 @pytest.fixture
 def client(engine: Engine, database_url: str) -> Iterator[TestClient]:
-    app = create_app(Settings(database_url=database_url))
+    # Loopback is where the test receivers are.
+    app = create_app(Settings(database_url=database_url, allowed_networks="127.0.0.1/32"))
     with TestClient(app) as client:
         yield client
 
