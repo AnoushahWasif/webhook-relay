@@ -53,6 +53,8 @@ class Endpoint(Base):
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     account_id: Mapped[UUID] = mapped_column(ForeignKey("accounts.id"), index=True)
     url: Mapped[str]
+    # Encrypted: see signing.py.
+    secret: Mapped[bytes]
     active: Mapped[bool] = mapped_column(server_default=text("true"))
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 

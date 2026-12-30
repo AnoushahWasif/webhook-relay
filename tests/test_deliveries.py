@@ -8,8 +8,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from cryptography.fernet import Fernet
+from pydantic import SecretStr
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
+from standardwebhooks import Webhook, WebhookVerificationError
 
 from relay import dispatcher
 from relay.deliveries import (
@@ -41,6 +44,7 @@ def settings(database_url: str) -> Settings:
     return Settings(
         _env_file=None,
         database_url=database_url,
+        allowed_networks="127.0.0.1/32",
         retry_delays=(10, 100),
         send_timeout=2,
         send_lease=60,
@@ -410,6 +414,7 @@ def test_another_account_cannot_touch_a_delivery_or_endpoint(
         ("GET", f"/v1/deliveries/{delivery}"),
         ("POST", f"/v1/deliveries/{delivery}/resend"),
         ("PATCH", f"/v1/endpoints/{endpoint}"),
+        ("POST", f"/v1/endpoints/{endpoint}/secret"),
     ]:
         response = ask(method, path, headers=rival.headers, json={"active": False})
         assert response.status_code == 404, path
@@ -420,3 +425,71 @@ def test_another_account_cannot_touch_a_delivery_or_endpoint(
 @pytest.mark.parametrize("query", ["limit=0", "limit=101", "status=lost"])
 def test_a_bad_filter(shop: Caller, query: str) -> None:
     assert shop.client.get(f"/v1/deliveries?{query}", headers=shop.headers).status_code == 422
+
+
+# Signatures
+
+
+def test_the_receiver_can_check_every_try_with_the_official_library(
+    shop: Caller, engine: Engine, settings: Settings, receiver: Receiver
+) -> None:
+    _, secret = shop.add_signed_endpoint(receiver.url)
+    receiver.answers = [500, 204]
+    event = send_event(shop)
+    work(engine, settings)
+    later(engine, 20)
+    work(engine, settings)
+    assert len(receiver.requests) == 2
+    for headers, body in receiver.requests:
+        assert Webhook(secret).verify(body, headers)["type"] == "order.paid"
+        assert headers["webhook-id"] == event
+        with pytest.raises(WebhookVerificationError):
+            Webhook(secret).verify(body.replace(b"1", b"2"), headers)
+        with pytest.raises(WebhookVerificationError):
+            Webhook(secret).verify(body, headers | {"webhook-id": "another"})
+
+
+def test_a_new_secret_is_used_for_the_tries_still_to_come(
+    shop: Caller, engine: Engine, settings: Settings, receiver: Receiver
+) -> None:
+    endpoint, old = shop.add_signed_endpoint(receiver.url)
+    receiver.answers = [401, 204]
+    send_event(shop)
+    work(engine, settings)
+    path = f"/v1/endpoints/{endpoint}/secret"
+    new = shop.client.post(path, headers=shop.headers).json()["secret"]
+    later(engine, 20)
+    work(engine, settings)
+    [(before, body), (after, _)] = receiver.requests
+    assert Webhook(old).verify(body, before)
+    assert Webhook(new).verify(body, after)
+    with pytest.raises(WebhookVerificationError):
+        Webhook(old).verify(body, after)
+
+
+def test_nothing_is_sent_unsigned_when_the_key_is_wrong(
+    shop: Caller, engine: Engine, settings: Settings, receiver: Receiver
+) -> None:
+    shop.add_endpoint(receiver.url)
+    event = send_event(shop)
+    wrong = settings.model_copy(update={"secret_key": SecretStr(Fernet.generate_key().decode())})
+    work(engine, wrong)
+    assert receiver.requests == []
+    waiting = shown(shop, event)
+    assert (waiting["status"], waiting["last_error"]) == (
+        "pending",
+        "the signing secret can't be read",
+    )
+    later(engine, 20)
+    work(engine, settings)
+    assert shown(shop, event)["status"] == "delivered"
+
+
+def test_an_internal_name_is_refused_when_sending(
+    shop: Caller, engine: Engine, settings: Settings, receiver: Receiver
+) -> None:
+    shop.add_endpoint(receiver.url.replace("127.0.0.1", "localhost"))
+    event = send_event(shop)
+    work(engine, settings.model_copy(update={"allowed_networks": ()}))
+    assert receiver.requests == []
+    assert shown(shop, event)["last_error"] == "no public address"

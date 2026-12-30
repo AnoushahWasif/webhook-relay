@@ -26,8 +26,10 @@ arrives() { # EVENT_ID
   return 1
 }
 
-post /v1/endpoints -d '{"url": "http://receiver:9000/"}'
-echo
+WEBHOOK_SECRET=$(post /v1/endpoints -d '{"url": "http://receiver:9000/"}' | head -1 | jq -r .secret)
+export WEBHOOK_SECRET
+docker compose --profile demo up -d receiver
+curl -sf --retry 30 --retry-all-errors --retry-delay 1 localhost:9000 > /dev/null
 
 echo "== the receiver fails twice, then takes it"
 first=$(send one)
@@ -49,5 +51,27 @@ curl -sf --retry 30 --retry-all-errors --retry-delay 1 "$api/health" > /dev/null
 third=$(send three)
 arrives "$third"
 
+echo "== the receiver refuses what isn't signed"
+[[ $(curl -s -o /dev/null -w '%{http_code}' localhost:9000 -H "Webhook-Id: fake" -d '{"type": "a"}') == 401 ]]
+
 echo "== every event was handled once"
 curl -s localhost:9000 | tee /dev/stderr | jq -e '.handled | length == 3 and all(. == 1)'
+
+echo "== the other containers and the metadata address can't be reached"
+key=$(docker compose exec -T api python -m relay.accounts attacker | sed -n 's/^key *//p')
+auth="Authorization: Bearer $key"
+for url in http://169.254.169.254/ http://168.63.129.16/ http://127.0.0.1:8000/ 'http://[::1]:8000/'; do
+  [[ $(post /v1/endpoints -d "{\"url\": \"$url\"}") == *$'\n422' ]]
+done
+targets=(http://api:8000/ http://postgres:5432/ http://redis:6379/ http://localhost:8000/)
+for url in "${targets[@]}"; do
+  [[ $(post /v1/endpoints -d "{\"url\": \"$url\"}") == *$'\n201' ]]
+done
+send attack > /dev/null
+for _ in $(seq 60); do
+  parked=$(curl -s "$api/v1/deliveries?status=failed" -H "$auth")
+  if (( $(jq length <<< "$parked") == ${#targets[@]} )); then break; fi
+  sleep 1
+done
+jq -e --argjson n "${#targets[@]}" \
+  'length == $n and all(.last_error == "no public address")' <<< "$parked"

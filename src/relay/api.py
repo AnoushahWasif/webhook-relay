@@ -1,7 +1,8 @@
 import logging
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
+from ipaddress import ip_address
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -16,11 +17,13 @@ from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session
 
 from relay.accounts import find_account
+from relay.addresses import Network, may_reach
 from relay.db import make_engine
 from relay.deliveries import resend
 from relay.events import MAX_DEPTH, KeyReused, accept, to_json, too_deep
 from relay.limits import BodyLimit
 from relay.settings import Settings
+from relay.signing import lock, new_secret
 from relay.tables import Attempt, Delivery, Endpoint, Event
 
 log = logging.getLogger("relay.api")
@@ -59,6 +62,27 @@ def _no_login(url: HttpUrl) -> HttpUrl:
     if url.username or url.password:
         raise ValueError("must not contain a username or password")
     return url
+
+
+def _refuse_internal(url: HttpUrl, allowed: Sequence[Network]) -> None:
+    """Only a quick answer for an address typed as numbers. Names are checked at every send, because
+    what they point to can change."""
+    try:
+        address = ip_address((url.host or "").strip("[]"))
+    except ValueError:
+        return
+    if not may_reach(address, allowed):
+        problem = {"where": ["body", "url"], "problem": "must be a public address"}
+        raise HTTPException(422, [problem])
+
+
+def _own_endpoint(session: Session, account_id: UUID, endpoint_id: UUID) -> Endpoint:
+    endpoint = session.scalar(
+        select(Endpoint).where(Endpoint.id == endpoint_id, Endpoint.account_id == account_id)
+    )
+    if endpoint is None:
+        raise HTTPException(404, "No such endpoint")
+    return endpoint
 
 
 def _own_delivery(session: Session, account_id: UUID, delivery_id: UUID) -> Delivery:
@@ -135,6 +159,14 @@ class EndpointOut(BaseModel):
     active: bool
 
 
+class Secret(BaseModel):
+    secret: str
+
+
+class NewEndpointOut(EndpointOut, Secret):
+    pass
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     engine = make_engine(settings.database_url.get_secret_value())
@@ -178,11 +210,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"status": "ok"}
 
     @app.post("/v1/endpoints", status_code=201)
-    def add_endpoint(session: Db, account_id: AccountId, new: NewEndpoint) -> EndpointOut:
-        endpoint = Endpoint(account_id=account_id, url=str(new.url))
+    def add_endpoint(session: Db, account_id: AccountId, new: NewEndpoint) -> NewEndpointOut:
+        _refuse_internal(new.url, settings.allowed_networks)
+        secret = new_secret()
+        endpoint = Endpoint(
+            account_id=account_id, url=str(new.url), secret=lock(secret, settings.secret_key)
+        )
         session.add(endpoint)
         session.commit()
-        return EndpointOut.model_validate(endpoint)
+        return NewEndpointOut(
+            id=endpoint.id, url=endpoint.url, active=endpoint.active, secret=secret
+        )
+
+    @app.post("/v1/endpoints/{endpoint_id}/secret")
+    def replace_secret(session: Db, account_id: AccountId, endpoint_id: UUID) -> Secret:
+        """The old one stops at once. What the receiver refuses until it has the new one is tried
+        again, and every try is signed afresh."""
+        secret = new_secret()
+        endpoint = _own_endpoint(session, account_id, endpoint_id)
+        endpoint.secret = lock(secret, settings.secret_key)
+        session.commit()
+        return Secret(secret=secret)
 
     @app.get("/v1/endpoints")
     def list_endpoints(session: Db, account_id: AccountId) -> list[EndpointOut]:
@@ -197,11 +245,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def change_endpoint(
         session: Db, account_id: AccountId, endpoint_id: UUID, change: EndpointChange
     ) -> EndpointOut:
-        endpoint = session.scalar(
-            select(Endpoint).where(Endpoint.id == endpoint_id, Endpoint.account_id == account_id)
-        )
-        if endpoint is None:
-            raise HTTPException(404, "No such endpoint")
+        endpoint = _own_endpoint(session, account_id, endpoint_id)
         endpoint.active = change.active
         session.commit()
         return EndpointOut.model_validate(endpoint)

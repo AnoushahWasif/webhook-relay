@@ -8,8 +8,9 @@ requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.20.1",
     "celery[redis]>=5.7.0",
+    "cryptography>=51.0.1",
     "fastapi>=0.168.1",
-    "httpx2>=2.18.1",
+    "httpcore2>=2.18.1",
     "psycopg[binary]>=3.3.9",
     "pydantic-settings>=2.16.4",
     "redis>=8.2.1",
@@ -19,10 +20,12 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "httpx2>=2.18.1",
     "mypy>=2.5.0",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "ruff>=0.17.8",
+    "standardwebhooks>=1.4.2",
 ]
 
 [build-system]
@@ -45,7 +48,7 @@ target-version = "py312"
 select = ["E", "F", "I", "B", "UP", "SIM", "S", "PT", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "S105", "S106"]
+"tests/**" = ["S101", "S104", "S105", "S106"]
 
 [tool.mypy]
 strict = true

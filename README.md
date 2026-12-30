@@ -4,14 +4,15 @@ Sends webhooks and doesn't lose them. When something happens in your app, you ha
 
 Services like this already exist ([Svix](https://github.com/svix/svix-webhooks), [Convoy](https://github.com/frain-dev/convoy), [Outpost](https://github.com/hookdeck/outpost)). This one is about proof: a crash test anyone can rerun that counts lost and repeated events, and a list of attacks on the address check with the result of each.
 
-**Status:** being built. It accepts, saves, sends and retries. **Don't run it where others can add endpoints yet:** it doesn't check for internal addresses, and requests aren't signed. Both are next.
+**Status:** being built. It accepts, saves, signs, sends and retries. Of [50 known tricks](docs/ATTACKS.md) for reaching an internal address, 0 got through. **Don't open it to people you don't know yet:** there are no limits per account, so one of them could keep all the workers busy.
 
 | Step | |
 |---|---|
 | Accept an event and save it safely | done |
 | Send, retry, park what keeps failing | done |
-| Sign requests, block internal addresses | next |
-| Crash test and results | |
+| Sign requests, block internal addresses | done |
+| Crash test and results | next |
+| Limits per account | |
 | Dashboard | |
 
 ## How accepting works
@@ -28,6 +29,20 @@ Services like this already exist ([Svix](https://github.com/svix/svix-webhooks),
 - A try is cut off after 15 seconds, even if the receiver keeps sending one byte at a time.
 - After the last try the delivery is parked as failed, with the reason. `POST /v1/deliveries/{id}/resend` starts it over.
 
+## How signing works
+
+- Every request is signed the [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks) way, so receivers can check it with a library that already exists. The signature covers the id, the time and the exact body.
+- Each endpoint has its own secret. You see it once, when you add the endpoint. It's stored encrypted, with a key that isn't in the database.
+- Lost or leaked? `POST /v1/endpoints/{id}/secret` gives a new one and stops the old one at once. Events the receiver refuses until it has the new one are tried again, signed with the new one.
+
+## Which addresses it calls
+
+Only public ones. The name is looked up once, every answer is checked, and the connection goes to exactly that address, with the certificate still checked against the name. Redirects aren't followed. [docs/ATTACKS.md](docs/ATTACKS.md) has each trick with its result, next to two ordinary senders: 14 of the 50 get past the check most examples use.
+
+A name that doesn't exist and a name that points inside give the same error, `no public address`, so nobody can use it to find out which internal names exist.
+
+For a receiver on your own machine or network, list its network in `RELAY_ALLOWED_NETWORKS`.
+
 The design, decisions and threat model are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Quick start
@@ -35,15 +50,18 @@ The design, decisions and threat model are in [docs/ARCHITECTURE.md](docs/ARCHIT
 Needs Docker.
 
 ```bash
-docker compose --profile demo up -d --build --wait
+echo "RELAY_SECRET_KEY=$(openssl rand -base64 32 | tr '+/' '-_')" > .env   # encrypts the signing secrets
+docker compose up -d --build --wait
 docker compose exec api python -m relay.accounts demo        # prints an API key once
+
+curl -X POST localhost:8000/v1/endpoints -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" -d '{"url": "http://receiver:9000/"}'   # shows the secret once
 ```
 
-`--profile demo` adds [a small receiver](examples/receiver.py) that fails twice, then takes the event, and drops repeats by their id.
+Now start [a small receiver](examples/receiver.py) with that secret. It checks signatures, fails twice, then takes the event, and drops repeats by their id.
 
 ```bash
-curl -X POST localhost:8000/v1/endpoints -H "Authorization: Bearer $KEY" \
-  -H "Content-Type: application/json" -d '{"url": "http://receiver:9000/"}'
+WEBHOOK_SECRET=whsec_... docker compose --profile demo up -d receiver
 
 curl -X POST localhost:8000/v1/events -H "Authorization: Bearer $KEY" \
   -H "Idempotency-Key: order-1001-paid" -H "Content-Type: application/json" \
@@ -58,7 +76,7 @@ The first retry comes after about 5 seconds and the second after about 5 minutes
 
 The tests run against a real PostgreSQL and Redis, in CI on every push. To run them yourself, install [uv](https://docs.astral.sh/uv/), point `RELAY_TEST_DATABASE_URL` at an empty database whose name ends in `_test` (the tests wipe it) and `RELAY_TEST_REDIS_URL` at a Redis with nothing in it. Without them, those tests are skipped.
 
-CI also starts everything with Docker and stops Redis and PostgreSQL while events are on their way: [ci/end_to_end.sh](ci/end_to_end.sh).
+CI also starts everything with Docker, stops Redis and PostgreSQL while events are on their way, and tries to make it call its own containers and the cloud metadata address: [ci/end_to_end.sh](ci/end_to_end.sh).
 
 ```bash
 uv run pytest
@@ -66,8 +84,11 @@ uv run pytest
 
 ## Limitations
 
-- An event can arrive twice, as with any service like this. It will carry the same id, so the receiver can drop the repeat. Order isn't promised.
+- An event can arrive twice, as with any service like this. It carries the same id, so the receiver can drop the repeat. Order isn't promised.
 - If PostgreSQL's disk is lost, so are the events.
+- If `RELAY_SECRET_KEY` is lost, every endpoint needs a new signing secret. There's no way yet to change the key and keep the secrets.
+- The address check knows addresses that are internal for everyone. If your own servers have public addresses, block those in the firewall too.
+- On a network that only has IPv6, receivers that only have IPv4 can't be reached: the translated addresses it would use are refused.
 
 ## License
 

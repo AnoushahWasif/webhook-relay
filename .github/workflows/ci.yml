@@ -53,7 +53,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: docker compose --profile demo up -d --build --wait --wait-timeout 120
+      - run: echo "RELAY_SECRET_KEY=$(openssl rand -base64 32 | tr '+/' '-_')" > .env
+      - run: docker compose up -d --build --wait --wait-timeout 120
       - run: ci/end_to_end.sh
       - if: failure()
         run: docker compose --profile demo logs --tail 80

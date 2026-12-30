@@ -35,6 +35,7 @@ class Sending:
     attempt: int
     event_id: UUID
     url: str
+    secret: bytes  # still encrypted
     body: str
 
 
@@ -107,7 +108,7 @@ def release(session: Session, jobs: Collection[Job], seconds: float) -> None:
 def begin(session: Session, job: Job, settings: Settings) -> Sending | None:
     """Start a try. None if the job is out of date, so a job queued twice is sent once."""
     row = session.execute(
-        select(Delivery, Event.body, Endpoint.url, Endpoint.active)
+        select(Delivery, Event.body, Endpoint)
         .join(Event, Event.id == Delivery.event_id)
         .join(Endpoint, Endpoint.id == Delivery.endpoint_id)
         .where(
@@ -119,15 +120,22 @@ def begin(session: Session, job: Job, settings: Settings) -> Sending | None:
     ).one_or_none()
     if row is None:
         return None
-    delivery, body, url, active = row
-    if not active:
+    delivery, body, endpoint = row
+    if not endpoint.active:
         delivery.status, delivery.claim, delivery.last_error = FAILED, None, ENDPOINT_OFF
         return None
     claim = uuid4()
     delivery.claim = claim
     delivery.attempts += 1
     delivery.next_attempt_at = _in(settings.send_lease)
-    return Sending(Job(job.delivery_id, claim), delivery.attempts, delivery.event_id, url, body)
+    return Sending(
+        Job(job.delivery_id, claim),
+        delivery.attempts,
+        delivery.event_id,
+        endpoint.url,
+        endpoint.secret,
+        body,
+    )
 
 
 def finish(session: Session, sending: Sending, outcome: Outcome, settings: Settings) -> None:

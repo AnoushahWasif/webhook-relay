@@ -6,19 +6,26 @@ import socket
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from ipaddress import ip_network
 from uuid import uuid4
 
 import pytest
 
-from relay.deliveries import Job, Sending
-from relay.sender import MAX_RETRY_AFTER, parse_retry_after, send
+from relay import sender
+from relay.deliveries import Job, Outcome, Sending
+from relay.sender import MAX_RETRY_AFTER, parse_retry_after
+from relay.signing import new_secret
 from tests.receiver import Receiver, receiving
 
 NOW = datetime(2026, 12, 30, 12, 0, tzinfo=UTC)
 
 
 def sending(url: str, body: str = '{"type":"a","data":{"b":1}}') -> Sending:
-    return Sending(Job(uuid4(), uuid4()), 1, uuid4(), url, body)
+    return Sending(Job(uuid4(), uuid4()), 1, uuid4(), url, b"", body)
+
+
+def send(job: Sending, timeout: float) -> Outcome:
+    return sender.send(job, new_secret(), timeout, [ip_network("127.0.0.1/32")])
 
 
 @pytest.fixture
@@ -34,6 +41,7 @@ def test_what_is_sent(receiver: Receiver) -> None:
     [(headers, body)] = receiver.requests
     assert body == job.body.encode()
     assert headers["content-type"] == "application/json"
+    assert headers["host"] in receiver.url
     assert headers["webhook-id"] == str(job.event_id)
     assert abs(int(headers["webhook-timestamp"]) - time.time()) < 5
 
