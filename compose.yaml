@@ -1,3 +1,16 @@
+x-relay: &relay
+  build: .
+  image: webhook-relay
+  environment:
+    RELAY_DATABASE_URL: postgresql://relay:local-only@postgres/relay
+    RELAY_REDIS_URL: redis://redis:6379/0
+    # Seconds between tries. The default takes about three days to give up.
+    RELAY_RETRY_DELAYS: ${RELAY_RETRY_DELAYS:-[5, 300, 1800, 7200, 18000, 36000, 50400, 72000, 86400]}
+  restart: unless-stopped
+  depends_on:
+    migrate: { condition: service_completed_successfully }
+    redis: { condition: service_healthy }
+
 services:
   postgres:
     image: mirror.gcr.io/library/postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
@@ -11,6 +24,48 @@ services:
       test: ["CMD", "pg_isready", "-U", "relay"]
       interval: 2s
       retries: 30
+
+  redis:
+    image: mirror.gcr.io/library/redis:8-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+    # Nothing is written to disk: PostgreSQL has everything that matters.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports: ["127.0.0.1:6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  migrate:
+    <<: *relay
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    <<: *relay
+    ports: ["127.0.0.1:8000:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      retries: 20
+
+  dispatcher:
+    <<: *relay
+    command: ["python", "-m", "relay.dispatcher"]
+
+  worker:
+    <<: *relay
+    command: ["celery", "-A", "relay.worker", "worker", "--loglevel", "INFO", "--concurrency", "4", "--without-gossip", "--without-mingle"]
+
+  # A receiver to try it with: docker compose --profile demo up
+  receiver:
+    profiles: [demo]
+    image: mirror.gcr.io/library/python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+    command: ["python", "-u", "/receiver.py"]
+    environment: { FAIL_FIRST: "2" }
+    volumes: ["./examples/receiver.py:/receiver.py:ro"]
+    ports: ["127.0.0.1:9000:9000"]
 
 volumes:
   data:
