@@ -39,6 +39,44 @@ jobs:
       - run: uv run mypy
       - run: uv run pytest --cov=relay --cov-report=term-missing --cov-fail-under=90
 
+  # The README's quick start, on a real server.
+  quickstart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Start
+        run: |
+          cp .env.example .env
+          docker compose up -d --wait
+          uv sync --frozen
+          uv run alembic upgrade head
+          uv run python -m relay.accounts demo | sed -n 's/^key *//p' > key.txt
+          uv run uvicorn --factory relay.api:create_app > server.log 2>&1 &
+          curl -sf --retry 20 --retry-connrefused --retry-delay 1 localhost:8000/health
+      - name: Send an event twice, then stop the database
+        run: |
+          auth="Authorization: Bearer $(cat key.txt)"
+          json="Content-Type: application/json"
+          event() {
+            curl -s -w '\n%{http_code}\n' localhost:8000/v1/events -H "$auth" -H "$json" \
+              -H "Idempotency-Key: order-1001-paid" -d '{"type": "order.paid", "data": {"order": 1001}}'
+          }
+          curl -sf localhost:8000/v1/endpoints -H "$auth" -H "$json" -d '{"url": "https://example.com/hook"}'
+          first=$(event); again=$(event)
+          echo "$first"
+          [[ $first == *$'\n202' && $first == "$again" ]]
+          docker compose stop postgres
+          [[ $(event) == *$'\n503' ]]
+          docker compose start postgres
+          curl -sf --retry 20 --retry-all-errors --retry-delay 1 localhost:8000/health
+          [[ $(event) == "$first" ]]
+      - if: failure()
+        run: cat server.log
+
   # Known vulnerabilities in what ships (no dev tools), from the lockfile.
   audit:
     runs-on: ubuntu-latest
