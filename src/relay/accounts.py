@@ -37,8 +37,11 @@ def main(argv: list[str]) -> int:
         print("usage: python -m relay.accounts NAME", file=sys.stderr)
         return 2
     engine = make_engine(Settings().database_url.get_secret_value())
-    with Session(engine) as session, session.begin():
-        account_id, key = create_account(session, argv[0].strip())
+    try:
+        with Session(engine) as session, session.begin():
+            account_id, key = create_account(session, argv[0].strip())
+    finally:
+        engine.dispose()
     print(f"account {account_id}\nkey     {key}\nThe key isn't stored. Save it now.")
     return 0
 
