@@ -13,6 +13,10 @@ from sqlalchemy.orm import Session
 from relay.tables import Delivery, Endpoint, Event
 
 
+# How deep Python can go on its own depends on its version, and a receiver may manage less.
+MAX_DEPTH = 64
+
+
 class KeyReused(Exception):
     """The idempotency key already belongs to a different event."""
 
@@ -21,6 +25,20 @@ class KeyReused(Exception):
 class Accepted:
     event_id: UUID
     replayed: bool
+
+
+def too_deep(value: object, limit: int = MAX_DEPTH) -> bool:
+    level = [value]
+    for _ in range(limit):
+        level = [
+            child
+            for parent in level
+            if isinstance(parent, dict | list)
+            for child in (parent.values() if isinstance(parent, dict) else parent)
+        ]
+        if not level:
+            return False
+    return any(isinstance(value, dict | list) for value in level)
 
 
 def to_json(value: object) -> str:

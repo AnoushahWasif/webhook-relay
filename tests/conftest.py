@@ -68,7 +68,6 @@ def client(engine: Engine, database_url: str) -> Iterator[TestClient]:
     app = create_app(Settings(database_url=database_url))
     with TestClient(app) as client:
         yield client
-    app.state.engine.dispose()
 
 
 def new_caller(client: TestClient, engine: Engine, name: str) -> Caller:

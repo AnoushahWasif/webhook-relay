@@ -1,5 +1,6 @@
 import logging
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
@@ -16,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from relay.accounts import find_account
 from relay.db import make_engine
-from relay.events import KeyReused, accept, to_json
+from relay.events import MAX_DEPTH, KeyReused, accept, to_json, too_deep
 from relay.limits import BodyLimit
 from relay.settings import Settings
 from relay.tables import Delivery, Endpoint, Event
@@ -44,9 +45,11 @@ AccountId = Annotated[UUID, Depends(_account)]
 
 
 def _is_json(data: dict[str, Any]) -> dict[str, Any]:
+    if too_deep(data):
+        raise ValueError(f"must not be nested more than {MAX_DEPTH} deep")
     try:
         to_json(data)
-    except (ValueError, RecursionError):  # NaN and Infinity, or nested too deeply
+    except ValueError:  # NaN and Infinity
         raise ValueError("must be plain JSON") from None
     return data
 
@@ -97,8 +100,15 @@ class EndpointOut(BaseModel):
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
-    app = FastAPI(title="webhook-relay")
-    app.state.engine = make_engine(settings.database_url.get_secret_value())
+    engine = make_engine(settings.database_url.get_secret_value())
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        yield
+        engine.dispose()
+
+    app = FastAPI(title="webhook-relay", lifespan=lifespan)
+    app.state.engine = engine
     app.add_middleware(BodyLimit, max_bytes=settings.max_event_bytes)
 
     @app.exception_handler(RequestValidationError)

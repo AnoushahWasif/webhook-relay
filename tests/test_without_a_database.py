@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from starlette.types import Message, Receive, Scope, Send
 
 from relay.api import create_app
+from relay.events import MAX_DEPTH, too_deep
 from relay.limits import BodyLimit
 from relay.settings import Settings
 
@@ -28,7 +29,6 @@ def down() -> Iterator[TestClient]:
         )
         with TestClient(app) as client:
             yield client
-        app.state.engine.dispose()
 
 
 HEADERS = {"Authorization": "Bearer relay_x", "Idempotency-Key": "k"}
@@ -90,6 +90,21 @@ def test_a_caller_who_hangs_up_halfway_reaches_nothing() -> None:
         raise AssertionError("nobody is listening")
 
     asyncio.run(BodyLimit(never, max_bytes=10)({"type": "http"}, receive, send))
+
+
+def nested(depth: int) -> object:
+    value: object = 1
+    for i in range(depth):
+        value = [value] if i % 2 else {"a": value}
+    return value
+
+
+def test_how_deep_an_event_may_be() -> None:
+    assert not too_deep(1)
+    assert not too_deep({})
+    assert not too_deep(nested(MAX_DEPTH))
+    assert too_deep(nested(MAX_DEPTH + 1))
+    assert too_deep({"shallow": 1, "deep": nested(5_000)})
 
 
 @pytest.mark.parametrize("url", ["", "mysql://x/y", "relay.db", "sqlite:///x"])
