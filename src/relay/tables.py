@@ -85,5 +85,23 @@ class Delivery(Base):
     endpoint_id: Mapped[UUID] = mapped_column(ForeignKey("endpoints.id"), index=True)
     status: Mapped[str] = mapped_column(server_default=PENDING)
     attempts: Mapped[int] = mapped_column(server_default=text("0"))
+    # While a worker or the queue has it, this is when it's taken to be lost and picked up again.
     next_attempt_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    # Changes hands with the delivery: only whoever holds the current one may start or fail a try.
+    claim: Mapped[UUID | None]
+    last_error: Mapped[str | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class Attempt(Base):
+    """One try. The receiver's answer is only a status code: keeping its text would let someone
+    point an endpoint at an internal page and read it here."""
+
+    __tablename__ = "attempts"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    delivery_id: Mapped[UUID] = mapped_column(ForeignKey("deliveries.id"), index=True)
+    started_at: Mapped[datetime]
+    duration_ms: Mapped[int]
+    status_code: Mapped[int | None]
+    error: Mapped[str | None]

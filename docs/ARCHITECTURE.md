@@ -61,6 +61,26 @@ The exact text that will be sent is built once and stored as text, not `jsonb`: 
 
 Every event goes to every active endpoint of the account that sent it. An endpoint added later doesn't get older events.
 
+## Sending a delivery
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending: event accepted
+    pending --> pending: queued or being sent,<br/>due again when the time is up
+    pending --> pending: try failed, wait longer
+    pending --> delivered: 2xx
+    pending --> failed: last try failed, 410,<br/>or the endpoint is off
+    failed --> pending: resend
+    failed --> delivered: a late 2xx comes in
+```
+
+- **There is no "sending" state.** Taking a delivery moves its due time forward and gives it a new random claim. If the taker dies, it becomes due again by itself, so nothing has to notice the crash.
+- **The claim changes hands** from dispatcher to worker. A job that Redis delivers twice, or that turns up late, holds an old claim and is dropped without sending.
+- **A late success counts, a late failure doesn't.** If a worker was given up on but the receiver did take the event, the delivery is delivered. Its failure would only disturb the try that replaced it.
+- **A worker that dies uses up a try.** Otherwise an event that crashes its worker would be sent forever. If it was the last try, the delivery is parked with that reason.
+- **Redis is kept short.** The dispatcher stops at 1,000 waiting jobs. A longer queue would only hold jobs whose time runs out while they wait.
+- **The receiver's answer is kept as a status code only.** Storing its text would let someone point an endpoint at an internal page and read it in the dashboard.
+
 ## Measuring it
 
 | Test | How |
