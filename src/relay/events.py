@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 
 from relay.tables import Delivery, Endpoint, Event
 
-
 # How deep Python can go on its own depends on its version, and a receiver may manage less.
 MAX_DEPTH = 64
 
