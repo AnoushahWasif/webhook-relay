@@ -45,6 +45,7 @@ flowchart LR
 | Dispatcher | Picks up due deliveries and lends each to a worker for a limited time. If the worker dies, the loan runs out and it's sent again |
 | Workers | Sign, check the address, send, save the result. Wait longer after each failure, with some randomness, and respect `Retry-After` |
 | Failed list | After the last try a delivery is parked with its reason, and can be sent again by hand |
+| Address check | Looks the name up once and opens the connection to the address it checked |
 | Dashboard | Events, each try with its answer, endpoints and their health, failed list with a resend button |
 | Crash test | Kills the API, dispatcher, a worker, Redis or PostgreSQL at chosen steps, restarts it, then counts |
 
@@ -80,6 +81,29 @@ stateDiagram-v2
 - **A worker that dies uses up a try.** Otherwise an event that crashes its worker would be sent forever. If it was the last try, the delivery is parked with that reason.
 - **Redis is kept short.** The dispatcher stops at 1,000 waiting jobs. A longer queue would only hold jobs whose time runs out while they wait.
 - **The receiver's answer is kept as a status code only.** Storing its text would let someone point an endpoint at an internal page and read it in the dashboard.
+
+## Signing
+
+The headers are those of Standard Webhooks: `Webhook-Id`, `Webhook-Timestamp`, and `Webhook-Signature` with an HMAC-SHA256 over `id.timestamp.body`. Every try is signed again with the current time, because receivers refuse old timestamps.
+
+- **Secrets are encrypted, not hashed.** An API key is only compared, so a hash is enough. A signing secret has to be used. The key is a setting, so a copy of the database alone can't sign anything.
+- **A new secret replaces the old one at once.** Two valid secrets for a while would be smoother, but a leaked one would keep working. Nothing is lost in between: what the receiver refuses is tried again and signed with the new one.
+- **If the secret can't be decrypted, nothing is sent.** It counts as a failed try, which leaves about three days to put the right key back.
+
+## Address check
+
+It sits at the last step, where the connection is opened, so nothing before it has to be trusted to read the address the same way.
+
+1. Look the name up once.
+2. Refuse if any answer isn't public. A real receiver has no reason to mix public and internal ones.
+3. Connect to the first of those addresses, or the next two if it fails. The name isn't looked up again.
+4. TLS checks the certificate against the name, as usual. Redirects aren't followed.
+
+**What counts as public:** Python's `is_global` isn't enough. It accepts Azure's internal platform address and several IPv6 forms with an IPv4 address inside, like `::127.0.0.1`. So IPv6 outside `2000::/3` is refused, along with the tunnel ranges and a few special ones in [addresses.py](../src/relay/addresses.py).
+
+**What an attacker learns:** a missing name and an internal one give the same words. The time it took can still differ a little.
+
+An address typed as numbers is also refused when it's added, for a quick answer. Names aren't: what they point to can change later.
 
 ## Measuring it
 
