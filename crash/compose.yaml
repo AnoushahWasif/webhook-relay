@@ -1,0 +1,25 @@
+# PostgreSQL and Redis for the crash test, which kills them.
+name: crash
+services:
+  postgres:
+    image: mirror.gcr.io/library/postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
+    environment:
+      POSTGRES_USER: relay
+      POSTGRES_PASSWORD: local-only
+      POSTGRES_DB: crash_test
+    ports: ["127.0.0.1:5442:5432"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "relay", "-d", "crash_test"]
+      interval: 500ms
+      retries: 60
+
+  redis:
+    image: mirror.gcr.io/library/redis:8-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+    # REDIS_ARGS empty means Redis' own defaults, for the simple design.
+    command: ["sh", "-c", "exec redis-server $$REDIS_ARGS"]
+    environment: { REDIS_ARGS: "${REDIS_ARGS-}" }
+    ports: ["127.0.0.1:6389:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 500ms
+      retries: 60

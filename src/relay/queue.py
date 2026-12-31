@@ -2,6 +2,8 @@
 
 from celery import Celery
 from kombu.exceptions import OperationalError
+from kombu.transport import redis as kombu_redis
+from kombu.transport import virtual
 from redis import Redis
 from redis.exceptions import RedisError
 
@@ -16,7 +18,22 @@ class QueueDown(Exception):
     pass
 
 
+class SlotsComeBack(kombu_redis.QoS):
+    """Kombu gives a job's slot back only after Redis has confirmed the ack. If Redis goes away
+    while every slot is taken, none comes back. The worker then never asks for another job, so it
+    never sees that the connection is dead, and sits there until someone restarts it."""
+
+    def ack(self, delivery_tag: str) -> None:
+        try:
+            super().ack(delivery_tag)  # type: ignore[no-untyped-call]
+        except (RedisError, OSError):
+            # Losing the ack is fine: a job that comes back holds an old claim and is dropped.
+            virtual.QoS.ack(self, delivery_tag)  # type: ignore[no-untyped-call]
+            raise
+
+
 def make_celery(settings: Settings) -> Celery:
+    kombu_redis.Channel.QoS = SlotsComeBack
     app = Celery("relay", broker=settings.redis_url.get_secret_value())
     app.conf.update(
         task_default_queue=QUEUE,
