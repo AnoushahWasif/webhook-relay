@@ -4,15 +4,21 @@ Sends webhooks and doesn't lose them. When something happens in your app, you ha
 
 Services like this already exist ([Svix](https://github.com/svix/svix-webhooks), [Convoy](https://github.com/frain-dev/convoy), [Outpost](https://github.com/hookdeck/outpost)). This one is about proof: a crash test anyone can rerun that counts lost and repeated events, and a list of attacks on the address check with the result of each.
 
-**Status:** being built. It accepts, saves, signs, sends and retries. Of [50 known tricks](docs/ATTACKS.md) for reaching an internal address, 0 got through. **Don't open it to people you don't know yet:** there are no limits per account, so one of them could keep all the workers busy.
+| Question | Result |
+|---|---|
+| Kill any part, 300 times in all. How many of 49,520 accepted events are lost? | [0](docs/CRASHES.md). 139 arrived more than once, always with the same id |
+| The same test on the usual simple design, 200 kills | [105 of 37,784 lost](docs/CRASHES.md) |
+| How many of 50 known tricks reach an internal address? | [0](docs/ATTACKS.md) |
+
+**Status:** being built. It accepts, saves, signs, sends and retries. **Don't open it to people you don't know yet:** there are no limits per account, so one of them could keep all the workers busy.
 
 | Step | |
 |---|---|
 | Accept an event and save it safely | done |
 | Send, retry, park what keeps failing | done |
 | Sign requests, block internal addresses | done |
-| Crash test and results | next |
-| Limits per account | |
+| Crash test and results | done |
+| Limits per account | next |
 | Dashboard | |
 
 ## How accepting works
@@ -81,6 +87,8 @@ CI also starts everything with Docker, stops Redis and PostgreSQL while events a
 ```bash
 uv run pytest
 ```
+
+The crash test runs on its own: [docs/CRASHES.md](docs/CRASHES.md).
 
 ## Limitations
 
