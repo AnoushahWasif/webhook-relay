@@ -16,14 +16,15 @@ from sqlalchemy import create_engine, text
 
 engine = create_engine(os.environ["SIMPLE_DATABASE_URL"], pool_pre_ping=True)
 celery = Celery("simple", broker=os.environ["SIMPLE_REDIS_URL"])
-celery.conf.update(task_ignore_result=True, broker_connection_retry_on_startup=True)
+celery.conf.update(
+    task_ignore_result=True,
+    broker_connection_retry_on_startup=True,
+    # How long until jobs a dead worker had fetched go to another one. An hour by default, which
+    # would be late and not lost, so it's made short like the relay's own waiting times.
+    broker_transport_options={"visibility_timeout": 3},
+)
 if os.environ.get("SIMPLE_LATE_ACKS") == "1":
-    celery.conf.update(
-        task_acks_late=True,
-        task_reject_on_worker_lost=True,
-        # An hour by default: how long until a dead worker's jobs go to another one.
-        broker_transport_options={"visibility_timeout": 3},
-    )
+    celery.conf.update(task_acks_late=True, task_reject_on_worker_lost=True)
 api = FastAPI()
 
 
