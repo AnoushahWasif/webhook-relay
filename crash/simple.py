@@ -19,9 +19,13 @@ celery = Celery("simple", broker=os.environ["SIMPLE_REDIS_URL"])
 celery.conf.update(
     task_ignore_result=True,
     broker_connection_retry_on_startup=True,
-    # How long until jobs a dead worker had fetched go to another one. An hour by default, which
-    # would be late and not lost, so it's made short like the relay's own waiting times.
-    broker_transport_options={"visibility_timeout": 3},
+    # Jobs a dead worker had fetched go to another one after an hour, looked for every 100 seconds.
+    # That is late and not lost, so it's made short here, like the relay's own waiting times.
+    broker_transport_options={
+        "visibility_timeout": 3,
+        "unacked_restore_throttle": 1,  # look every 10 seconds
+        "unacked_mutex_expire": 5,
+    },
 )
 if os.environ.get("SIMPLE_LATE_ACKS") == "1":
     celery.conf.update(task_acks_late=True, task_reject_on_worker_lost=True)

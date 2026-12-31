@@ -235,6 +235,8 @@ def wait_until_settled(design: str, engine: Engine, receiver: Receiver) -> None:
                 redis = Redis.from_url(REDIS)
                 if not redis.llen("celery") and not redis.zcard("unacked_index"):
                     return
+    if design != "relay":  # the relay's database tells what is waiting; here it would look lost
+        raise NotMeasured("still busy when the time was up")
 
 
 def count(engine: Engine, query: str) -> int:

@@ -24,7 +24,10 @@ jobs:
       fail-fast: false
       matrix:
         design: [relay, simple, simple-late-acks]
-        steps: ["api,dispatcher", "worker", "redis,postgres,everything"]
+        steps: ["api", "dispatcher", "worker", "redis", "postgres", "everything"]
+        exclude: # it has no dispatcher
+          - { design: simple, steps: dispatcher }
+          - { design: simple-late-acks, steps: dispatcher }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
