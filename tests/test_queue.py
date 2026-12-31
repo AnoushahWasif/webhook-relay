@@ -9,9 +9,10 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 from redis import Redis
+from redis.exceptions import ConnectionError as RedisGone
 
 from relay.deliveries import Job
-from relay.queue import QUEUE, TASK, Queue, QueueDown
+from relay.queue import QUEUE, TASK, Queue, QueueDown, make_celery
 from relay.settings import Settings
 
 
@@ -67,3 +68,26 @@ def test_the_default_schedule_is_ten_tries_over_about_three_days() -> None:
     made = settings("redis://x")
     assert made.max_attempts == 10
     assert 3 < sum(made.retry_delays) / 86_400 < 3.5
+
+
+def test_a_slot_comes_back_when_redis_goes_away_during_the_ack(
+    redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    queue = Queue(settings(redis_url))
+    queue.publish(Job(uuid4(), uuid4()))
+    with make_celery(settings(redis_url)).connection_for_read() as connection:
+        channel = connection.channel()
+        channel.basic_qos(0, 1, False)
+        message = channel.basic_get(QUEUE)
+        assert not channel.qos.can_consume()
+
+        def gone(*args: object, **kwargs: object) -> None:
+            raise RedisGone
+
+        with monkeypatch.context() as broken:
+            broken.setattr(channel.qos, "_remove_from_indices", gone)
+            with pytest.raises(RedisGone):
+                channel.basic_ack(message.delivery_tag)
+        assert channel.qos.can_consume()
+        channel.qos.restore_at_shutdown = False
+    queue.close()
