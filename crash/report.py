@@ -10,16 +10,20 @@ NAMES = {
     "simple": "Simple design",
     "simple-late-acks": "Simple design with late acks",
 }
+PARTS = {"api": "API", "dispatcher": "Dispatcher", "worker": "Worker"}
+ORDER = [*PARTS, "redis", "postgres", "everything"]
 HEAD = ["Killed", "Kills", "Accepted", "Lost", "Arrived more than once", "Slowest"]
 
 
 def table(results: list[dict[str, Any]]) -> list[str]:
+    results = sorted(results, key=lambda r: ORDER.index(r["step"].partition("-")[0]))
     steps = dict.fromkeys(r["step"] for r in results)
     lines = [f"| {' | '.join(HEAD)} |", "|---|---|---|---|---|---|"]
     for step in steps:
         rows = [r for r in results if r["step"] == step]
-        part = step.partition("-")[0].capitalize() if "-" in step else ""
-        name = f"{part}: {rows[0]['meaning']}" if part else rows[0]["meaning"].capitalize()
+        meaning = rows[0]["meaning"]
+        part = PARTS.get(step.partition("-")[0])
+        name = f"{part}: {meaning}" if part else meaning[0].upper() + meaning[1:]
         lines.append(f"| {name} | {_cells(rows)} |")
     lines.append(f"| **Total** | {_cells(results)} |")
     return lines

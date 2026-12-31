@@ -79,6 +79,7 @@ stateDiagram-v2
 - **The claim changes hands** from dispatcher to worker. A job that Redis delivers twice, or that turns up late, holds an old claim and is dropped without sending.
 - **A late success counts, a late failure doesn't.** If a worker was given up on but the receiver did take the event, the delivery is delivered. Its failure would only disturb the try that replaced it.
 - **A worker that dies uses up a try.** Otherwise an event that crashes its worker would be sent forever. If it was the last try, the delivery is parked with that reason.
+- **A worker never waits for Redis to confirm a finished job.** Kombu does, and a worker whose slots were all taken when Redis died never asked for work again. The crash test found this. See `SlotsComeBack` in [queue.py](../src/relay/queue.py).
 - **Redis is kept short.** The dispatcher stops at 1,000 waiting jobs. A longer queue would only hold jobs whose time runs out while they wait.
 - **The receiver's answer is kept as a status code only.** Storing its text would let someone point an endpoint at an internal page and read it in the dashboard.
 
@@ -114,7 +115,7 @@ An address typed as numbers is also refused when it's added, for a quick answer.
 | Attack list | Internal IPs in odd formats, IPv6, redirects to internal addresses, a name that changes its answer after the check, cloud metadata addresses |
 | Speed | Events per second and delay, with the machine size beside it |
 
-The comparison is code I write, so the README says that and keeps it simple and fair.
+The comparison is code I wrote, kept simple and fair: [crash/simple.py](../crash/simple.py). How the crash test works and what it found: [CRASHES.md](CRASHES.md).
 
 ## Decisions
 
