@@ -1,0 +1,58 @@
+name: Crash test
+
+on:
+  pull_request:
+    paths: ["src/**", "crash/**", "migrations/**", "uv.lock", ".github/workflows/crash.yml"]
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: Runs per step
+        default: "5"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crash-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  crash:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        design: [relay, simple, simple-late-acks]
+        steps: ["api,dispatcher", "worker", "redis,postgres,everything"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --frozen
+      # Fails if webhook-relay loses an event, or if a run couldn't be measured.
+      - run: uv run python -m crash.run "$DESIGN" --only "$STEPS" --seeds "$SEEDS" --out results.json
+        env:
+          DESIGN: ${{ matrix.design }}
+          STEPS: ${{ matrix.steps }}
+          SEEDS: ${{ inputs.seeds || '1' }}
+      - if: failure()
+        run: docker compose -f crash/compose.yaml logs --tail 50
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-${{ matrix.design }}-${{ strategy.job-index }}
+          path: results.json
+
+  report:
+    needs: crash
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - run: python -m crash.report crash-*/results.json | tee -a "$GITHUB_STEP_SUMMARY"
