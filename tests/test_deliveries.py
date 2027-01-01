@@ -1,6 +1,7 @@
 """Queueing, sending, retrying and parking, against a real PostgreSQL and a local receiver."""
 
 import threading
+import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -11,10 +12,11 @@ import pytest
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
 from sqlalchemy import Engine, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from standardwebhooks import Webhook, WebhookVerificationError
 
-from relay import dispatcher
+from relay import dispatcher, worker_tasks
 from relay.deliveries import (
     ENDPOINT_OFF,
     NOT_REPORTED,
@@ -493,3 +495,118 @@ def test_an_internal_name_is_refused_when_sending(
     work(engine, settings.model_copy(update={"allowed_networks": ()}))
     assert receiver.requests == []
     assert shown(shop, event)["last_error"] == "no public address"
+
+
+# PostgreSQL going away
+
+
+def gone() -> OperationalError:
+    return OperationalError("UPDATE deliveries", {"secret": "hunter2"}, Exception("hunter2"))
+
+
+def test_a_short_outage_after_the_send_causes_no_repeat(
+    shop: Caller,
+    engine: Engine,
+    settings: Settings,
+    receiver: Receiver,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shop.add_endpoint(receiver.url)
+    event, tries = send_event(shop), 0
+
+    def comes_back(*args: Any) -> None:
+        nonlocal tries
+        tries += 1
+        if tries < 3:
+            raise gone()
+        finish(*args)
+
+    monkeypatch.setattr(worker_tasks, "finish", comes_back)
+    monkeypatch.setattr(worker_tasks, "SAVE_AGAIN", 0.01)
+    work(engine, settings)
+    assert (shown(shop, event)["status"], tries) == ("delivered", 3)
+    assert len(receiver.requests) == 1
+
+
+@pytest.mark.parametrize("answer", [204, 500])
+def test_a_save_that_worked_but_was_not_confirmed_counts_once(
+    shop: Caller,
+    engine: Engine,
+    settings: Settings,
+    receiver: Receiver,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: int,
+) -> None:
+    receiver.answers = [answer]
+    shop.add_endpoint(receiver.url)
+    event, tries = send_event(shop), 0
+
+    def loses_the_answer(session: Session, *args: Any) -> None:
+        nonlocal tries
+        tries += 1
+        finish(session, *args)
+        if tries == 1:
+            session.commit()
+            raise gone()
+
+    monkeypatch.setattr(worker_tasks, "finish", loses_the_answer)
+    monkeypatch.setattr(worker_tasks, "SAVE_AGAIN", 0.01)
+    work(engine, settings)
+    delivery = shown(shop, event)
+    assert tries == 2
+    assert delivery["status"] == ("delivered" if answer == 204 else "pending")
+    assert [a["status_code"] for a in delivery["history"]] == [answer]
+
+
+def test_a_long_outage_gives_up_before_the_lease_is_over(
+    shop: Caller,
+    engine: Engine,
+    settings: Settings,
+    receiver: Receiver,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    shop.add_endpoint(receiver.url)
+    event = send_event(shop)
+    short = settings.model_copy(update={"send_timeout": 0.5, "send_lease": 1})
+
+    def stays_away(*args: Any) -> None:
+        raise gone()
+
+    with monkeypatch.context() as outage:
+        outage.setattr(worker_tasks, "finish", stays_away)
+        outage.setattr(worker_tasks, "SAVE_AGAIN", 0.1)
+        start = time.monotonic()
+        work(engine, short)
+    assert time.monotonic() - start < 1
+    assert "not saved: OperationalError" in caplog.text
+    assert "hunter2" not in caplog.text
+    later(engine, 2)
+    work(engine, settings)
+    assert shown(shop, event)["status"] == "delivered"
+    assert len(receiver.requests) == 2
+
+
+def test_an_outage_before_the_send_sends_nothing(
+    shop: Caller,
+    engine: Engine,
+    settings: Settings,
+    receiver: Receiver,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    shop.add_endpoint(receiver.url)
+    event = send_event(shop)
+
+    def away(*args: Any) -> None:
+        raise gone()
+
+    with monkeypatch.context() as outage:
+        outage.setattr(worker_tasks, "begin", away)
+        work(engine, settings)
+    assert receiver.requests == []
+    assert "not started: OperationalError" in caplog.text
+    assert "hunter2" not in caplog.text
+    later(engine, 60)
+    work(engine, settings)
+    assert (shown(shop, event)["status"], shown(shop, event)["attempts"]) == ("delivered", 1)
