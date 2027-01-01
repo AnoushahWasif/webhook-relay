@@ -7,7 +7,7 @@ Services like this already exist ([Svix](https://github.com/svix/svix-webhooks),
 | Question | Result |
 |---|---|
 | Kill any part, 300 times in all. How many of 52,524 accepted events are lost? | [0](docs/CRASHES.md). 115 arrived more than once, always with the same id |
-| The same test on the usual simple design, 200 kills | [1,259 of 33,018 lost](docs/CRASHES.md). The number changes a lot from run to run, but it's never 0 |
+| The same test on the usual simple design, 200 kills | [1,259 of 33,018 lost](docs/CRASHES.md). The number changes a lot from run to run: 105 in the one before |
 | How many of 50 known tricks reach an internal address? | [0](docs/ATTACKS.md) |
 
 **Status:** being built. It accepts, saves, signs, sends and retries. **Don't open it to people you don't know yet:** there are no limits per account, so one of them could keep all the workers busy.
