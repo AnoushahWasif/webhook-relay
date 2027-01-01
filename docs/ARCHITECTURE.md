@@ -80,6 +80,7 @@ stateDiagram-v2
 - **A late success counts, a late failure doesn't.** If a worker was given up on but the receiver did take the event, the delivery is delivered. Its failure would only disturb the try that replaced it.
 - **A worker that dies uses up a try.** Otherwise an event that crashes its worker would be sent forever. If it was the last try, the delivery is parked with that reason.
 - **A worker never waits for Redis to confirm a finished job.** Kombu does, and a worker whose slots were all taken when Redis died never asked for work again. The crash test found this. See `SlotsComeBack` in [queue.py](../src/relay/queue.py).
+- **A result that can't be saved is tried again** until the lease is almost over, so a short PostgreSQL outage doesn't cause a repeat. Each try has its own id, so saving it twice counts once.
 - **Redis is kept short.** The dispatcher stops at 1,000 waiting jobs. A longer queue would only hold jobs whose time runs out while they wait.
 - **The receiver's answer is kept as a status code only.** Storing its text would let someone point an endpoint at an internal page and read it in the dashboard.
 

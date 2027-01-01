@@ -139,8 +139,13 @@ def begin(session: Session, job: Job, settings: Settings) -> Sending | None:
 
 
 def finish(session: Session, sending: Sending, outcome: Outcome, settings: Settings) -> None:
+    # Each try has its own claim. If it's here already, an earlier save did go through and only the
+    # answer to it was lost.
+    if session.get(Attempt, sending.job.claim):
+        return
     session.add(
         Attempt(
+            id=sending.job.claim,
             delivery_id=sending.job.delivery_id,
             started_at=outcome.started_at,
             duration_ms=outcome.duration_ms,
