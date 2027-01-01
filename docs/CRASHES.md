@@ -4,13 +4,13 @@ Kill any part at any step, many times. How many accepted events are lost, and ho
 
 | | Kills | Accepted | Lost | Arrived more than once |
 |---|---|---|---|---|
-| **webhook-relay** | 300 | 49,520 | **0** | 139 |
-| Simple design | 200 | 37,784 | 105 | 75 |
-| Simple design with late acks | 200 | 36,820 | 1,785 | 275 |
+| **webhook-relay** | 300 | 52,524 | **0** | 115 |
+| Simple design | 200 | 33,018 | 1,259 | 134 |
+| Simple design with late acks | 200 | 33,275 | 552 | 376 |
 
-Measured on 31 December 2026 at commit [87f504f](https://github.com/AnoushahWasif/webhook-relay/commit/87f504f02208f228c36b743cc4fb56a4233b57b5), in [this run](https://github.com/AnoushahWasif/webhook-relay/actions/runs/52956111781) on GitHub's machines. webhook-relay has more kills because it has a dispatcher, which the simple design doesn't.
+Measured on 1 January 2027 with the code of [pull request 15](https://github.com/AnoushahWasif/webhook-relay/pull/15), in [this run](https://github.com/AnoushahWasif/webhook-relay/actions/runs/53124910445) on GitHub's machines. webhook-relay has more kills because it has a dispatcher, which the simple design doesn't.
 
-**Lost** means: the API said "accepted", and the event neither arrived nor is listed as waiting or failed. **Arrived more than once** is allowed: the repeats carry the same id, so the receiver can drop them. In webhook-relay every repeat had the same id. In the simple designs, a caller that gets no answer sends again and makes a second event with another id: 52 and 71 of the repeats were like that.
+**Lost** means: the API said "accepted", and the event neither arrived nor is listed as waiting or failed. **Arrived more than once** is allowed: the repeats carry the same id, so the receiver can drop them. In webhook-relay every repeat had the same id. In the simple designs, a caller that gets no answer sends again and makes a second event with another id: 60 and 65 of the repeats were like that.
 
 ## How it works
 
@@ -26,16 +26,20 @@ One run starts everything, sends events from eight callers, kills one part five 
 [crash/simple.py](../crash/simple.py), which I wrote for this: save the event, hand it to Celery, answer "accepted". It's the shape most tutorials have. Redis runs with its default settings there. "Late acks" is the usual advice to make it safer: Celery removes a job only when it's done.
 
 - **When a worker dies,** the plain version loses the jobs it had started, because they were already removed from Redis.
-- **Late acks help with that, but not fully.** 36 events were still lost in 75 worker kills. The likely reason: Celery takes a job out of Redis and notes it as taken in two separate steps, and a kill in between leaves it nowhere.
+- **Late acks help with that, but not fully.** 30 events were still lost in 75 worker kills. The likely reason: Celery takes a job out of Redis and notes it as taken in two separate steps, and a kill in between leaves it nowhere.
 - **When Redis dies,** whatever was waiting in it is gone. Its default settings save to disk only now and then.
-- **Don't read much into 105 against 1,785.** Nearly all of the second number comes from Redis being killed while many jobs were waiting. Celery's worker also stopped by itself seven times in those runs, six of them with late acks, which let more pile up. Zero or not zero is what counts.
+- **Don't compare the sizes.** In [the run before this one](https://github.com/AnoushahWasif/webhook-relay/actions/runs/52956111781) it was 105 for the plain version and 1,785 with late acks, so the other way round. Most of it comes from killing Redis, and depends on how many jobs were waiting in it. Celery's worker also stopped by itself a few times after such a kill, which let more pile up. Zero or not zero is what counts.
 - Writing every change to disk in Redis would lose much less. I didn't test that.
 
 webhook-relay doesn't lose these because Redis isn't where it keeps them. PostgreSQL knows what is still to do, and hands it out again when it isn't reported back in time.
 
 ## What the test found in webhook-relay
 
-The first round failed. If Redis died while every job slot of a worker was taken, the worker never asked for work again, even with Redis back: 1,582 of 1,645 accepted events were left waiting. Nothing was lost, but nothing was sent either until someone restarted it. The [fix](https://github.com/AnoushahWasif/webhook-relay/pull/12) is in, and the numbers here are from after it.
+**A worker that went silent.** The first round failed. If Redis died while every job slot of a worker was taken, the worker never asked for work again, even with Redis back: 1,582 of 1,645 accepted events were left waiting. Nothing was lost, but nothing was sent either until someone restarted it. The [fix](https://github.com/AnoushahWasif/webhook-relay/pull/12) is in.
+
+**Repeats that weren't needed.** If PostgreSQL died between a send and saving its result, the worker gave up at once and the event was sent again: 40 repeats in 25 kills. Now it keeps trying to save until just before its time is up: 0 repeats in the same 25 kills. An outage longer than that, about a minute by default, still causes them.
+
+The numbers on this page are from after both fixes.
 
 ## What it doesn't show
 
@@ -61,44 +65,43 @@ CI runs each step once for every change to the code, and fails if an accepted ev
 | Killed | Kills | Accepted | Lost | Arrived more than once | Slowest |
 |---|---|---|---|---|---|
 | API: event written, not committed | 25 | 1,008 | 0 | 0 | 0.5 s |
-| API: event saved, caller not told | 25 | 1,019 | 0 | 0 | 0.5 s |
-| Dispatcher: work taken, not committed | 25 | 1,771 | 0 | 0 | 1.0 s |
-| Dispatcher: work taken, not in Redis yet | 25 | 1,309 | 0 | 0 | 3.7 s |
-| Dispatcher: part of a batch in Redis | 25 | 1,368 | 0 | 0 | 3.6 s |
-| Worker: job out of Redis, nothing saved | 25 | 4,347 | 0 | 8 | 13.3 s |
-| Worker: try started, nothing sent | 25 | 5,663 | 0 | 23 | 16.8 s |
-| Worker: receiver has it, not saved | 25 | 5,574 | 0 | 51 | 16.8 s |
-| Worker: result saved | 25 | 4,276 | 0 | 11 | 12.3 s |
-| Redis killed at a random moment | 25 | 10,580 | 0 | 0 | 13.8 s |
-| PostgreSQL killed at a random moment | 25 | 8,452 | 0 | 40 | 12.7 s |
-| All of it at once | 25 | 4,153 | 0 | 6 | 8.2 s |
-| **Total** | 300 | 49,520 | 0 | 139 | 16.8 s |
+| API: event saved, caller not told | 25 | 1,008 | 0 | 0 | 0.5 s |
+| Dispatcher: work taken, not committed | 25 | 2,581 | 0 | 0 | 2.0 s |
+| Dispatcher: work taken, not in Redis yet | 25 | 1,930 | 0 | 0 | 6.2 s |
+| Dispatcher: part of a batch in Redis | 25 | 1,957 | 0 | 0 | 6.2 s |
+| Worker: job out of Redis, nothing saved | 25 | 4,108 | 0 | 10 | 13.2 s |
+| Worker: try started, nothing sent | 25 | 5,636 | 0 | 26 | 18.2 s |
+| Worker: receiver has it, not saved | 25 | 5,998 | 0 | 49 | 19.8 s |
+| Worker: result saved | 25 | 4,609 | 0 | 15 | 16.4 s |
+| Redis killed at a random moment | 25 | 10,862 | 0 | 0 | 14.6 s |
+| PostgreSQL killed at a random moment | 25 | 8,461 | 0 | 0 | 8.8 s |
+| All of it at once | 25 | 4,366 | 0 | 15 | 8.7 s |
+| **Total** | 300 | 52,524 | 0 | 115 | 19.8 s |
 
 ### Simple design
 
 | Killed | Kills | Accepted | Lost | Arrived more than once | Slowest |
 |---|---|---|---|---|---|
-| API: event saved, not queued | 25 | 1,000 | 0 | 0 | 0.4 s |
-| API: queued, caller not told | 25 | 1,001 | 0 | 50 | 0.4 s |
-| Worker: job out of Redis, nothing sent | 25 | 4,142 | 26 | 4 | 17.2 s |
-| Worker: receiver has it, not saved | 25 | 4,172 | 24 | 4 | 17.0 s |
-| Worker: result saved, job not finished | 25 | 4,200 | 13 | 1 | 16.9 s |
-| Redis killed at a random moment | 25 | 9,196 | 1 | 0 | 1.9 s |
-| PostgreSQL killed at a random moment | 25 | 9,912 | 0 | 14 | 0.4 s |
-| All of it at once | 25 | 4,161 | 41 | 2 | 0.5 s |
-| **Total** | 200 | 37,784 | 105 | 75 | 17.2 s |
+| API: event saved, not queued | 25 | 1,005 | 0 | 0 | 0.5 s |
+| API: queued, caller not told | 25 | 1,008 | 0 | 56 | 0.4 s |
+| Worker: job out of Redis, nothing sent | 25 | 3,013 | 24 | 6 | 15.2 s |
+| Worker: receiver has it, not saved | 25 | 2,968 | 23 | 6 | 14.9 s |
+| Worker: result saved, job not finished | 25 | 3,027 | 13 | 4 | 14.8 s |
+| Redis killed at a random moment | 25 | 9,403 | 1,091 | 0 | 2.7 s |
+| PostgreSQL killed at a random moment | 25 | 9,100 | 0 | 58 | 0.9 s |
+| All of it at once | 25 | 3,494 | 108 | 4 | 0.6 s |
+| **Total** | 200 | 33,018 | 1,259 | 134 | 15.2 s |
 
 ### Simple design with late acks
 
 | Killed | Kills | Accepted | Lost | Arrived more than once | Slowest |
 |---|---|---|---|---|---|
-| API: event saved, not queued | 25 | 1,010 | 0 | 0 | 0.4 s |
-| API: queued, caller not told | 25 | 1,012 | 0 | 70 | 0.5 s |
-| Worker: job out of Redis, nothing sent | 25 | 3,769 | 14 | 50 | 16.1 s |
-| Worker: receiver has it, not saved | 25 | 3,778 | 9 | 64 | 16.1 s |
-| Worker: result saved, job not finished | 25 | 3,822 | 13 | 70 | 16.2 s |
-| Redis killed at a random moment | 25 | 8,957 | 1,737 | 0 | 2.7 s |
-| PostgreSQL killed at a random moment | 25 | 9,609 | 0 | 20 | 0.5 s |
-| All of it at once | 25 | 4,863 | 12 | 1 | 0.5 s |
-| **Total** | 200 | 36,820 | 1,785 | 275 | 16.2 s |
-
+| API: event saved, not queued | 25 | 1,001 | 0 | 0 | 0.2 s |
+| API: queued, caller not told | 25 | 1,000 | 0 | 62 | 0.3 s |
+| Worker: job out of Redis, nothing sent | 25 | 3,016 | 16 | 46 | 14.8 s |
+| Worker: receiver has it, not saved | 25 | 3,248 | 6 | 70 | 15.4 s |
+| Worker: result saved, job not finished | 25 | 3,198 | 8 | 76 | 15.0 s |
+| Redis killed at a random moment | 25 | 8,178 | 522 | 0 | 2.3 s |
+| PostgreSQL killed at a random moment | 25 | 8,974 | 0 | 119 | 1.0 s |
+| All of it at once | 25 | 4,660 | 0 | 3 | 0.5 s |
+| **Total** | 200 | 33,275 | 552 | 376 | 15.4 s |
