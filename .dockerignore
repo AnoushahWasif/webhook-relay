@@ -5,4 +5,8 @@
 !src
 !alembic.ini
 !migrations
+!web
+web/node_modules
+web/e2e
+src/relay/page
 **/__pycache__

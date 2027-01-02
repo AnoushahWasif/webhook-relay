@@ -59,6 +59,57 @@ jobs:
       - if: failure()
         run: docker compose --profile demo logs --tail 80
 
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run: { working-directory: web }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm audit --audit-level=high
+
+  # The dashboard in a real browser, with every part running.
+  dashboard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      RELAY_RETRY_DELAYS: "[1, 1, 1]"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: echo "RELAY_SECRET_KEY=$(openssl rand -base64 32 | tr '+/' '-_')" > .env
+      - run: docker compose up -d --build --wait --wait-timeout 180
+      - run: npm ci --ignore-scripts && npx playwright install --with-deps chromium
+        working-directory: web
+      - run: ci/dashboard.sh
+      - if: failure()
+        run: docker compose --profile demo logs --tail 80
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dashboard
+          path: |
+            web/playwright-report
+            web/test-results
+          retention-days: 7
+
   # Known vulnerabilities in what ships (no dev tools), from the lockfile.
   audit:
     runs-on: ubuntu-latest

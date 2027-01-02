@@ -11,7 +11,9 @@ Services like this already exist ([Svix](https://github.com/svix/svix-webhooks),
 | One account's receivers all hang. How long do another account's events take? | [95% arrive within 114 ms](docs/SPEED.md). Without the limits, none arrive within a minute |
 | How many of 50 known tricks reach an internal address? | [0](docs/ATTACKS.md) |
 
-**Status:** being built. Accepting, sending, signing, retrying and the limits work. There's no dashboard yet, only the API.
+![A failed delivery opened in the dashboard: eight tries, each refused with "no public address", and a button to send it again](docs/dashboard.png)
+
+**Status:** all the parts work. What's left is a last check of everything together.
 
 | Step | |
 |---|---|
@@ -20,7 +22,8 @@ Services like this already exist ([Svix](https://github.com/svix/svix-webhooks),
 | Sign requests, block internal addresses | done |
 | Crash test and results | done |
 | Limits per account, speed run | done |
-| Dashboard | next |
+| Dashboard | done |
+| Last check | next |
 
 ## How accepting works
 
@@ -60,6 +63,12 @@ A name that doesn't exist and a name that points inside give the same error, `no
 
 For a receiver on your own machine or network, list its network in `RELAY_ALLOWED_NETWORKS`.
 
+## The dashboard
+
+Open `http://localhost:8000` and paste the API key. You see each delivery with every try and its answer, send failed ones again, and manage endpoints and their secrets. It refreshes every five seconds while you look at it.
+
+The key stays in the page's memory and is never stored, so a reload asks for it again. The page only loads files from its own server. Put HTTPS in front before using it from another machine.
+
 The design, decisions and threat model are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Quick start
@@ -87,16 +96,17 @@ curl -X POST localhost:8000/v1/events -H "Authorization: Bearer $KEY" \
 curl "localhost:8000/v1/deliveries" -H "Authorization: Bearer $KEY"
 ```
 
-The first retry comes after about 5 seconds and the second after about 5 minutes. For quicker ones, start it with `RELAY_RETRY_DELAYS='[1, 1, 1]'`.
+Or open `http://localhost:8000` with the same key. The first retry comes after about 5 seconds and the second after about 5 minutes. For quicker ones, start it with `RELAY_RETRY_DELAYS='[1, 1, 1]'`.
 
 ## Tests
 
 The tests run against a real PostgreSQL and Redis, in CI on every push. To run them yourself, install [uv](https://docs.astral.sh/uv/), point `RELAY_TEST_DATABASE_URL` at an empty database whose name ends in `_test` (the tests wipe it) and `RELAY_TEST_REDIS_URL` at a Redis with nothing in it. Without them, those tests are skipped.
 
-CI also starts everything with Docker, stops Redis and PostgreSQL while events are on their way, and tries to make it call its own containers and the cloud metadata address: [ci/end_to_end.sh](ci/end_to_end.sh).
+CI also starts everything with Docker, stops Redis and PostgreSQL while events are on their way, and tries to make it call its own containers and the cloud metadata address: [ci/end_to_end.sh](ci/end_to_end.sh). Another job goes through the [dashboard in a real browser](web/e2e/story.spec.ts), with accessibility checks in light and dark. Only Chromium so far.
 
 ```bash
 uv run pytest
+cd web && npm ci && npm test     # the page, with Node 22
 ```
 
 The crash test and the speed run are separate: [docs/CRASHES.md](docs/CRASHES.md) and [docs/SPEED.md](docs/SPEED.md).
