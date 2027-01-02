@@ -222,6 +222,91 @@ def test_gone_turns_the_endpoint_off(
     assert shop.client.post(resend, headers=shop.headers).status_code == 202
 
 
+# Endpoints that stopped working
+
+
+def the_endpoint(caller: Caller) -> dict[str, Any]:
+    [endpoint] = caller.client.get("/v1/endpoints", headers=caller.headers).json()
+    return dict(endpoint)
+
+
+def use_every_try(engine: Engine, settings: Settings, days: float) -> None:
+    """Fail until the tries are used up, spread over this many days."""
+    step = days * 86_400 / (settings.max_attempts - 1)
+    for i in range(settings.max_attempts):
+        if i:
+            later(engine, step)
+            with engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "UPDATE endpoints SET failing_since = failing_since - :s * interval '1 s'"
+                    ),
+                    {"s": step},
+                )
+        assert work(engine, settings) == 1
+
+
+def test_an_endpoint_that_failed_for_days_is_turned_off(
+    shop: Caller, engine: Engine, settings: Settings, receiver: Receiver
+) -> None:
+    receiver.answers = [500] * 6
+    endpoint = shop.add_endpoint(receiver.url)
+    assert the_endpoint(shop)["failing_since"] is None
+    send_event(shop, "1")
+    use_every_try(engine, settings, days=3)
+    after_three = the_endpoint(shop)
+    assert (after_three["active"], after_three["failing_since"] is None) == (True, False)
+    send_event(shop, "2")
+    use_every_try(engine, settings, days=3)
+    off = the_endpoint(shop)
+    assert (off["active"], off["failing_since"] is None) == (False, False)
+
+    path = f"/v1/endpoints/{endpoint}"
+    on = shop.client.patch(path, json={"active": True}, headers=shop.headers).json()
+    assert (on["active"], on["failing_since"]) == (True, None)
+
+
+def test_one_arrival_starts_the_count_over(
+    shop: Caller, engine: Engine, settings: Settings, receiver: Receiver
+) -> None:
+    receiver.answers = [500, 500, 500, 204, 500, 500, 500]
+    shop.add_endpoint(receiver.url)
+    send_event(shop, "1")
+    use_every_try(engine, settings, days=4)
+    send_event(shop, "2")
+    work(engine, settings)
+    assert the_endpoint(shop)["failing_since"] is None
+    send_event(shop, "3")
+    use_every_try(engine, settings, days=4)
+    assert the_endpoint(shop)["active"] is True
+
+
+def test_one_failure_after_a_quiet_month_is_not_enough(
+    shop: Caller, engine: Engine, settings: Settings, receiver: Receiver
+) -> None:
+    receiver.answers = [500, 204]
+    shop.add_endpoint(receiver.url)
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE endpoints SET failing_since = now() - interval '30 days'"))
+    event = send_event(shop)
+    work(engine, settings)
+    assert the_endpoint(shop)["active"] is True
+    later(engine, 20)
+    work(engine, settings)
+    assert shown(shop, event)["status"] == "delivered"
+
+
+def test_our_own_wrong_key_does_not_count_against_an_endpoint(
+    shop: Caller, engine: Engine, settings: Settings
+) -> None:
+    shop.add_endpoint()
+    send_event(shop)
+    wrong = settings.model_copy(update={"secret_key": SecretStr(Fernet.generate_key().decode())})
+    use_every_try(engine, wrong, days=10)
+    endpoint = the_endpoint(shop)
+    assert (endpoint["active"], endpoint["failing_since"]) == (True, None)
+
+
 # Crashes. A crash is a step that never happens, so each test leaves one out.
 
 
