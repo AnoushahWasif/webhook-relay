@@ -84,7 +84,7 @@ WITH RECURSIVE waiting AS (
     CROSS JOIN LATERAL (
         SELECT d.id, d.next_attempt_at FROM deliveries d
         WHERE d.endpoint_id = e.id AND d.status = 'pending' AND d.next_attempt_at <= now()
-        ORDER BY d.next_attempt_at, d.id LIMIT :per_endpoint
+        ORDER BY d.next_attempt_at LIMIT :per_endpoint
     ) due
 ), by_account AS (
     SELECT b.id, b.next_attempt_at,
