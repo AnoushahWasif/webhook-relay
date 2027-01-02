@@ -11,7 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl
-from sqlalchemy import func, select
+from sqlalchemy import Row, Select, func, literal, select, tuple_
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session
@@ -22,6 +22,7 @@ from relay.db import make_engine
 from relay.deliveries import resend
 from relay.events import MAX_DEPTH, KeyReused, accept, to_json, too_deep
 from relay.limits import BodyLimit, RequestLimit
+from relay.page import FOLDER, NotStored, Page
 from relay.settings import Settings
 from relay.signing import lock, new_secret
 from relay.tables import Account, Attempt, Delivery, Endpoint, Event
@@ -129,15 +130,42 @@ class EventAccepted(BaseModel):
 
 
 class DeliveryOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
     id: UUID
     event_id: UUID
+    event_type: str
+    created_at: datetime
     endpoint_id: UUID
+    url: str
     status: str
     attempts: int
     next_attempt_at: datetime
     last_error: str | None
+
+
+def _deliveries(account_id: UUID) -> Select[Delivery, Event, str]:
+    return (
+        select(Delivery, Event, Endpoint.url)
+        .join(Event, Event.id == Delivery.event_id)
+        .join(Endpoint, Endpoint.id == Delivery.endpoint_id)
+        # Both always belong to the same account. Saying so lets PostgreSQL start from either.
+        .where(Event.account_id == account_id, Endpoint.account_id == account_id)
+    )
+
+
+def _shown(row: Row[Delivery, Event, str]) -> DeliveryOut:
+    delivery, event, url = row
+    return DeliveryOut(
+        id=delivery.id,
+        event_id=event.id,
+        event_type=event.type,
+        created_at=event.created_at,
+        endpoint_id=delivery.endpoint_id,
+        url=url,
+        status=delivery.status,
+        attempts=delivery.attempts,
+        next_attempt_at=delivery.next_attempt_at,
+        last_error=delivery.last_error,
+    )
 
 
 class AttemptOut(BaseModel):
@@ -196,6 +224,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.engine = engine
     app.state.requests = RequestLimit(settings.request_rate, settings.request_burst)
     app.add_middleware(BodyLimit, max_bytes=settings.max_event_bytes)
+    app.add_middleware(NotStored)
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request: Request, error: RequestValidationError) -> JSONResponse:
@@ -296,8 +325,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         if event is None:
             raise HTTPException(404, "No such event")
-        deliveries = session.scalars(
-            select(Delivery)
+        deliveries = session.execute(
+            _deliveries(account_id)
             .where(Delivery.event_id == event_id)
             .order_by(Delivery.created_at, Delivery.id)
         )
@@ -305,7 +334,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             id=event.id,
             type=event.type,
             created_at=event.created_at,
-            deliveries=[DeliveryOut.model_validate(d) for d in deliveries],
+            deliveries=[_shown(row) for row in deliveries],
         )
 
     @app.get("/v1/deliveries")
@@ -314,28 +343,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         account_id: AccountId,
         status: Literal["pending", "delivered", "failed"] | None = None,
         limit: Annotated[int, Query(ge=1, le=100)] = 50,
+        before: UUID | None = None,
     ) -> list[DeliveryOut]:
+        """Newest first. For the next page, ask for what comes ``before`` the last one you have."""
         wanted = (
-            select(Delivery)
-            .join(Event)
-            .where(Event.account_id == account_id)
-            .order_by(Delivery.created_at.desc(), Delivery.id)
+            _deliveries(account_id)
+            .order_by(Event.created_at.desc(), Event.id.desc(), Delivery.id.desc())
             .limit(limit)
         )
         if status is not None:
             wanted = wanted.where(Delivery.status == status)
-        return [DeliveryOut.model_validate(d) for d in session.scalars(wanted)]
+        if before is not None:
+            last = _own_delivery(session, account_id, before)
+            created_at = session.get_one(Event, last.event_id).created_at
+            wanted = wanted.where(
+                tuple_(Event.created_at, Event.id, Delivery.id)
+                < tuple_(literal(created_at), literal(last.event_id), literal(last.id))
+            )
+        return [_shown(row) for row in session.execute(wanted)]
 
     @app.get("/v1/deliveries/{delivery_id}")
     def show_delivery(
         session: Db, account_id: AccountId, delivery_id: UUID
     ) -> DeliveryWithAttempts:
-        delivery = _own_delivery(session, account_id, delivery_id)
+        _own_delivery(session, account_id, delivery_id)
+        row = session.execute(_deliveries(account_id).where(Delivery.id == delivery_id)).one()
         history = session.scalars(
             select(Attempt).where(Attempt.delivery_id == delivery_id).order_by(Attempt.started_at)
         )
         return DeliveryWithAttempts(
-            **DeliveryOut.model_validate(delivery).model_dump(),
+            **_shown(row).model_dump(),
             history=[AttemptOut.model_validate(a) for a in history],
         )
 
@@ -347,6 +384,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not resend(session, delivery_id):
             raise HTTPException(409, "Only a failed delivery can be sent again")
         session.commit()
-        return DeliveryOut.model_validate(delivery)
+        return _shown(
+            session.execute(_deliveries(account_id).where(Delivery.id == delivery_id)).one()
+        )
 
+    if FOLDER.is_dir():
+        app.mount("/", Page(directory=FOLDER, html=True))
     return app
