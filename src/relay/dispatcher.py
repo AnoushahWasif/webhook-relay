@@ -10,7 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from relay.db import make_engine
-from relay.deliveries import Job, claim_due, park_unreported, release
+from relay.deliveries import Job, claim_due, release
 from relay.queue import Queue, QueueDown
 from relay.settings import Settings
 
@@ -27,7 +27,6 @@ def run_once(engine: Engine, queue: Publisher, settings: Settings) -> int:
     """Queue one batch and return its size. Raises QueueDown after giving back what's left."""
     room = queue.room()
     with Session(engine) as session, session.begin():
-        park_unreported(session, settings)
         jobs = claim_due(session, min(settings.batch, room), settings) if room else []
     # Committed first: a job must never reach a worker before its claim is saved.
     for i, job in enumerate(jobs):

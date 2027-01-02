@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import ColumnElement, func, select, update
+from sqlalchemy import ColumnElement, func, select, text, update
 from sqlalchemy.orm import Session
 
 from relay.settings import Settings
@@ -57,42 +57,68 @@ def _in(seconds: float) -> ColumnElement[datetime]:
     return func.now() + timedelta(seconds=seconds)
 
 
+# Takes turns. Every endpoint's first delivery goes before anyone's second, and what is handed out
+# already counts as turns taken. "waiting" jumps through the index from endpoint to endpoint, so
+# neither a long backlog nor endpoints with nothing to send make it slow.
+CLAIM = text("""
+WITH RECURSIVE waiting AS (
+    (SELECT endpoint_id FROM deliveries WHERE status = 'pending' ORDER BY endpoint_id LIMIT 1)
+    UNION ALL
+    SELECT (
+        SELECT d.endpoint_id FROM deliveries d
+        WHERE d.status = 'pending' AND d.endpoint_id > waiting.endpoint_id
+        ORDER BY d.endpoint_id LIMIT 1
+    )
+    FROM waiting WHERE waiting.endpoint_id IS NOT NULL
+), held AS (
+    SELECT e.account_id, d.endpoint_id, count(*) AS taken
+    FROM deliveries d JOIN endpoints e ON e.id = d.endpoint_id
+    WHERE d.status = 'pending' AND d.claim IS NOT NULL AND d.next_attempt_at > now()
+    GROUP BY e.account_id, d.endpoint_id
+), by_endpoint AS (
+    SELECT due.id, due.next_attempt_at, e.account_id, coalesce(held.taken, 0)
+        + row_number() OVER (PARTITION BY e.id ORDER BY due.next_attempt_at, due.id) AS turn
+    FROM waiting
+    JOIN endpoints e ON e.id = waiting.endpoint_id
+    LEFT JOIN held ON held.endpoint_id = e.id
+    CROSS JOIN LATERAL (
+        SELECT d.id, d.next_attempt_at FROM deliveries d
+        WHERE d.endpoint_id = e.id AND d.status = 'pending' AND d.next_attempt_at <= now()
+        ORDER BY d.next_attempt_at, d.id LIMIT :per_endpoint
+    ) due
+), by_account AS (
+    SELECT b.id, b.next_attempt_at,
+        coalesce((SELECT sum(taken) FROM held WHERE held.account_id = b.account_id), 0)
+        + row_number() OVER (PARTITION BY b.account_id ORDER BY b.turn, b.next_attempt_at, b.id)
+        AS turn
+    FROM by_endpoint b WHERE b.turn <= :per_endpoint
+), chosen AS (
+    SELECT d.id FROM deliveries d JOIN (
+        SELECT id FROM by_account WHERE turn <= :per_account
+        ORDER BY turn, next_attempt_at, id LIMIT :most
+    ) next ON next.id = d.id
+    WHERE d.status = 'pending' AND d.next_attempt_at <= now()
+    FOR UPDATE OF d SKIP LOCKED
+)
+UPDATE deliveries SET claim = gen_random_uuid(),
+    next_attempt_at = now() + :lease * interval '1 second'
+FROM chosen WHERE deliveries.id = chosen.id
+RETURNING deliveries.id, deliveries.claim
+""")
+
+
 def claim_due(session: Session, limit: int, settings: Settings) -> list[Job]:
     """Take up to ``limit`` due deliveries. Two dispatchers never get the same one."""
-    due = (
-        select(Delivery.id)
-        .where(
-            Delivery.status == PENDING,
-            Delivery.next_attempt_at <= func.now(),
-            Delivery.attempts < settings.max_attempts,
-        )
-        .order_by(Delivery.next_attempt_at)
-        .limit(limit)
-        .with_for_update(skip_locked=True)
-        .cte("due")
-    )
     rows = session.execute(
-        update(Delivery)
-        .where(Delivery.id == due.c.id)
-        .values(claim=func.gen_random_uuid(), next_attempt_at=_in(settings.queue_lease))
-        .returning(Delivery.id, Delivery.claim)
-        .execution_options(synchronize_session=False)
+        CLAIM,
+        {
+            "per_endpoint": settings.endpoint_limit,
+            "per_account": settings.account_limit,
+            "most": limit,
+            "lease": settings.queue_lease,
+        },
     )
-    return [Job(id, claim) for id, claim in rows if claim is not None]
-
-
-def park_unreported(session: Session, settings: Settings) -> None:
-    """A worker that died on the last try leaves no result, and there's no try left to find out."""
-    session.execute(
-        update(Delivery)
-        .where(
-            Delivery.status == PENDING,
-            Delivery.next_attempt_at <= func.now(),
-            Delivery.attempts >= settings.max_attempts,
-        )
-        .values(status=FAILED, claim=None, last_error=NOT_REPORTED)
-        .execution_options(synchronize_session=False)
-    )
+    return [Job(id, claim) for id, claim in rows]
 
 
 def release(session: Session, jobs: Collection[Job], seconds: float) -> None:
@@ -123,6 +149,10 @@ def begin(session: Session, job: Job, settings: Settings) -> Sending | None:
     delivery, body, endpoint = row
     if not endpoint.active:
         delivery.status, delivery.claim, delivery.last_error = FAILED, None, ENDPOINT_OFF
+        return None
+    if delivery.attempts >= settings.max_attempts:
+        # A worker that died on the last try left no result, and there's no try left to find out.
+        delivery.status, delivery.claim, delivery.last_error = FAILED, None, NOT_REPORTED
         return None
     claim = uuid4()
     delivery.claim = claim
