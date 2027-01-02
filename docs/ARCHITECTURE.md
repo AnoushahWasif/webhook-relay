@@ -119,9 +119,9 @@ An address typed as numbers is also refused when it's added, for a quick answer.
 | Crash test | Every kill point, many events each, fixed random seeds. Lost, repeated and time to recover, per kill point |
 | Comparison | Same test on the common simple design: save the event, then hand it straight to Celery |
 | Attack list | Internal IPs in odd formats, IPv6, redirects to internal addresses, a name that changes its answer after the check, cloud metadata addresses |
-| Speed | Events per second and delay, with the machine size beside it |
+| Speed | Events per second and delay, with the machine size beside it. One account whose receivers all hang, with the limits and without |
 
-The comparison is code I wrote, kept simple and fair: [crash/simple.py](../crash/simple.py). How the crash test works and what it found: [CRASHES.md](CRASHES.md).
+The comparison is code I wrote, kept simple and fair: [crash/simple.py](../crash/simple.py). How the crash test works and what it found: [CRASHES.md](CRASHES.md). Speed, and what a bad neighbour does: [SPEED.md](SPEED.md).
 
 ## Decisions
 

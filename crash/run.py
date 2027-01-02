@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,6 +39,7 @@ from relay.tables import Endpoint
 DATABASE = "postgresql://relay:local-only@127.0.0.1:5442/crash_test"
 REDIS = "redis://127.0.0.1:6389/0"
 API = "http://127.0.0.1:8100"
+NOTHING_ON_DISK = "--save '' --appendonly no"
 KILLS = 5
 AT_LEAST = 200  # events in a run, however fast the kills are over
 PATIENCE = 90.0  # seconds for the kills, and again for what is left
@@ -176,17 +177,32 @@ def kill_stores(*names: str) -> None:
     compose("up", "-d", "--wait", *names)
 
 
-def prepare(engine: Engine, design: str, url: str, key: str) -> str:
-    """Empty everything, and give the real design an account with one endpoint."""
+def empty(engine: Engine) -> None:
     Redis.from_url(REDIS).flushall()
     with engine.begin() as connection:
         connection.execute(text(TABLE))
         connection.execute(text("TRUNCATE accounts, simple_events CASCADE"))
+
+
+def add_account(engine: Engine, urls: Sequence[str], key: str) -> str:
     with Session(engine) as session, session.begin():
-        account_id, api_key = create_account(session, design)
-        secret = lock(new_secret(), SecretStr(key))
-        session.add(Endpoint(account_id=account_id, url=url, secret=secret))
+        account_id, api_key = create_account(session, "test")
+        for url in urls:
+            secret = lock(new_secret(), SecretStr(key))
+            session.add(Endpoint(account_id=account_id, url=url, secret=secret))
     return api_key
+
+
+def start_stores(redis_args: str) -> Engine:
+    os.environ["REDIS_ARGS"] = redis_args
+    compose("up", "-d", "--wait")
+    subprocess.run(
+        ["alembic", "upgrade", "head"],
+        env=os.environ
+        | {"RELAY_DATABASE_URL": DATABASE, "RELAY_SECRET_KEY": Fernet.generate_key().decode()},
+        check=True,
+    )
+    return create_engine(DATABASE.replace("://", "+psycopg://"), pool_pre_ping=True)
 
 
 def send_until(stack: Stack, api_key: str) -> dict[int, float]:
@@ -254,7 +270,8 @@ def running(stack: Stack) -> Iterator[None]:
 
 def run(design: str, step: str, seed: int, engine: Engine) -> Result:
     receiver, key = Receiver(), Fernet.generate_key().decode()
-    api_key = prepare(engine, design, receiver.url, key)
+    empty(engine)
+    api_key = add_account(engine, [receiver.url], key)
     env = os.environ | {
         "RELAY_DATABASE_URL": DATABASE,
         "RELAY_REDIS_URL": REDIS,
@@ -313,15 +330,7 @@ def main() -> int:
     args = parser.parse_args()
 
     # As each design's own setup has it: nothing on disk for the relay, the defaults for the other.
-    os.environ["REDIS_ARGS"] = "--save '' --appendonly no" if args.design == "relay" else ""
-    compose("up", "-d", "--wait")
-    subprocess.run(
-        ["alembic", "upgrade", "head"],
-        env=os.environ
-        | {"RELAY_DATABASE_URL": DATABASE, "RELAY_SECRET_KEY": Fernet.generate_key().decode()},
-        check=True,
-    )
-    engine = create_engine(DATABASE.replace("://", "+psycopg://"), pool_pre_ping=True)
+    engine = start_stores(NOTHING_ON_DISK if args.design == "relay" else "")
     steps = [
         step
         for step in [*STEPS[args.design.partition("-")[0]], *FROM_OUTSIDE]

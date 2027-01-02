@@ -6,11 +6,12 @@ Services like this already exist ([Svix](https://github.com/svix/svix-webhooks),
 
 | Question | Result |
 |---|---|
-| Kill any part, 300 times in all. How many of 52,524 accepted events are lost? | [0](docs/CRASHES.md). 115 arrived more than once, always with the same id |
-| The same test on the usual simple design, 200 kills | [1,259 of 33,018 lost](docs/CRASHES.md). The number changes a lot from run to run: 105 in the one before |
+| Kill any part, 300 times in all. How many of 60,847 accepted events are lost? | [0](docs/CRASHES.md). 81 arrived more than once, always with the same id |
+| The same test on the usual simple design, 200 kills | [205 of 32,526 lost](docs/CRASHES.md). The number changes a lot from run to run: 1,259 in the one before |
+| One account's receivers all hang. How long do another account's events take? | [95% arrive within 114 ms](docs/SPEED.md). Without the limits, none arrive within a minute |
 | How many of 50 known tricks reach an internal address? | [0](docs/ATTACKS.md) |
 
-**Status:** being built. It accepts, saves, signs, sends and retries. **Don't open it to people you don't know yet:** there are no limits per account, so one of them could keep all the workers busy.
+**Status:** being built. Accepting, sending, signing, retrying and the limits work. There's no dashboard yet, only the API.
 
 | Step | |
 |---|---|
@@ -18,8 +19,8 @@ Services like this already exist ([Svix](https://github.com/svix/svix-webhooks),
 | Send, retry, park what keeps failing | done |
 | Sign requests, block internal addresses | done |
 | Crash test and results | done |
-| Limits per account | next |
-| Dashboard | |
+| Limits per account, speed run | done |
+| Dashboard | next |
 
 ## How accepting works
 
@@ -34,6 +35,16 @@ Services like this already exist ([Svix](https://github.com/svix/svix-webhooks),
 - Ten tries over about three days, with growing waits. `Retry-After` is respected, and `410 Gone` turns the endpoint off.
 - A try is cut off after 15 seconds, even if the receiver keeps sending one byte at a time.
 - After the last try the delivery is parked as failed, with the reason. `POST /v1/deliveries/{id}/resend` starts it over.
+
+## How accounts are kept apart
+
+- An account sees only its own events, deliveries and endpoints. A test tries every route of the API with another account's ids.
+- At most 4 deliveries of one endpoint and 8 of one account are being sent at a time, and accounts take turns. With the 16 workers it starts with, one account whose receivers all hang leaves half of them free. Two such accounts don't, so run more workers if you have many customers.
+- 50 requests a second for each account, 100 in a burst, then `429` with `Retry-After`. That's per API process.
+- 20 endpoints can be on at a time.
+- An endpoint where nothing has arrived for five days is turned off. `GET /v1/endpoints` shows since when it has been failing.
+
+Each of these numbers is a setting in [settings.py](src/relay/settings.py).
 
 ## How signing works
 
@@ -88,12 +99,15 @@ CI also starts everything with Docker, stops Redis and PostgreSQL while events a
 uv run pytest
 ```
 
-The crash test runs on its own: [docs/CRASHES.md](docs/CRASHES.md).
+The crash test and the speed run are separate: [docs/CRASHES.md](docs/CRASHES.md) and [docs/SPEED.md](docs/SPEED.md).
 
 ## Limitations
 
 - An event can arrive twice, as with any service like this. It carries the same id, so the receiver can drop the repeat. Order isn't promised.
 - If PostgreSQL's disk is lost, so are the events.
+- One endpoint gets about 35 events a second with the default limits. More than that waits.
+- After a crash, an endpoint whose four places were all taken waits one to two minutes until they're free again.
+- Nothing limits how much an account can have waiting, and old events are never deleted. Watch the disk.
 - If `RELAY_SECRET_KEY` is lost, every endpoint needs a new signing secret. There's no way yet to change the key and keep the secrets.
 - The address check knows addresses that are internal for everyone. If your own servers have public addresses, block those in the firewall too.
 - On a network that only has IPv6, receivers that only have IPv4 can't be reached: the translated addresses it would use are refused.
