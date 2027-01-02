@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
 import pytest
 from cryptography.fernet import Fernet
@@ -18,6 +19,7 @@ from standardwebhooks import Webhook, WebhookVerificationError
 
 from relay import dispatcher, worker_tasks
 from relay.deliveries import (
+    CLAIM,
     ENDPOINT_OFF,
     NOT_REPORTED,
     Job,
@@ -277,7 +279,8 @@ def test_a_worker_that_dies_on_the_last_try(
         with Session(engine) as session, session.begin():
             assert begin(session, queue.jobs[0], settings)
         later(engine, 60)
-    assert work(engine, settings) == 0
+    work(engine, settings)
+    assert receiver.requests == []
     parked = shown(shop, event)
     assert (parked["status"], parked["last_error"]) == ("failed", NOT_REPORTED)
 
@@ -337,10 +340,126 @@ def test_two_dispatchers_share_the_work(shop: Caller, engine: Engine, settings: 
     shop.add_endpoint()
     for i in range(20):
         send_event(shop, str(i))
+    with ThreadPoolExecutor(8) as pool:
+        queues = [FakeQueue() for _ in range(8)]
+        list(pool.map(lambda queue: run_once(engine, queue, settings), queues))
+    jobs = [job.delivery_id for queue in queues for job in queue.jobs]
+    # Together they stay under the limit too.
+    assert len(jobs) == len(set(jobs)) == settings.endpoint_limit
+
+
+def test_what_another_dispatcher_is_taking_is_left_alone(
+    shop: Caller, engine: Engine, settings: Settings
+) -> None:
+    shop.add_endpoint()
+    send_event(shop)
     with Session(engine) as one, Session(engine) as two, one.begin(), two.begin():
-        first, second = claim_due(one, 12, settings), claim_due(two, 12, settings)
-    assert (len(first), len(second)) == (12, 8)
-    assert len({job.delivery_id for job in first + second}) == 20
+        assert len(claim_due(one, 1, settings)) == 1
+        assert claim_due(two, 1, settings) == []
+
+
+# Taking turns
+
+
+def backlog(engine: Engine, caller: Caller, endpoints: int, each: int, age: float = 0) -> None:
+    """Waiting deliveries, due for ``age`` seconds already. Written straight into the tables."""
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "WITH p AS (INSERT INTO endpoints (id, account_id, url, secret)"
+                " SELECT gen_random_uuid(), :account, 'http://127.0.0.1:9/', ''"
+                " FROM generate_series(1, :endpoints) RETURNING id),"
+                " v AS (INSERT INTO events"
+                " (id, account_id, idempotency_key, request_hash, type, body)"
+                " SELECT gen_random_uuid(), :account, gen_random_uuid()::text, '', 'a', '{}'"
+                " FROM generate_series(1, :each) RETURNING id)"
+                " INSERT INTO deliveries (id, event_id, endpoint_id, next_attempt_at)"
+                " SELECT gen_random_uuid(), v.id, p.id, now() - :age * interval '1 s' FROM p, v"
+            ),
+            {"account": caller.account_id, "endpoints": endpoints, "each": each, "age": age},
+        )
+
+
+def taken(engine: Engine) -> dict[UUID, list[int]]:
+    """How many deliveries of each endpoint are handed out, by account."""
+    query = (
+        "SELECT p.account_id, count(*) FROM deliveries d JOIN endpoints p ON p.id = d.endpoint_id"
+        " WHERE d.claim IS NOT NULL GROUP BY p.account_id, p.id ORDER BY 2 DESC"
+    )
+    found: dict[UUID, list[int]] = {}
+    with engine.connect() as connection:
+        for account, number in connection.execute(text(query)):
+            found.setdefault(account, []).append(number)
+    return found
+
+
+def test_a_big_old_backlog_does_not_go_first(
+    shop: Caller, rival: Caller, engine: Engine, settings: Settings
+) -> None:
+    backlog(engine, rival, endpoints=3, each=100, age=3_600)
+    backlog(engine, shop, endpoints=1, each=2)
+    run_once(engine, FakeQueue(size=4), settings)
+    assert taken(engine) == {rival.account_id: [1, 1], shop.account_id: [2]}
+
+
+def test_one_account_gets_no_more_than_its_share(
+    shop: Caller, rival: Caller, engine: Engine, settings: Settings
+) -> None:
+    backlog(engine, rival, endpoints=3, each=20)
+    for _ in range(3):
+        run_once(engine, FakeQueue(), settings)
+    assert taken(engine) == {rival.account_id: [3, 3, 2]}
+    backlog(engine, shop, endpoints=1, each=20)
+    for _ in range(3):
+        run_once(engine, FakeQueue(), settings)
+    assert taken(engine) == {rival.account_id: [3, 3, 2], shop.account_id: [4]}
+
+
+def test_a_finished_delivery_makes_room_for_the_next(
+    shop: Caller, engine: Engine, settings: Settings, receiver: Receiver
+) -> None:
+    receiver.answers = [500, 204, 204, 204, 204]
+    shop.add_endpoint(receiver.url)
+    for i in range(6):
+        send_event(shop, str(i))
+    queue = FakeQueue()
+    assert run_once(engine, queue, settings) == 4
+    assert run_once(engine, queue, settings) == 0
+    for job in queue.jobs[:2]:  # one fails and waits for its next try, one arrives
+        deliver(engine, job, settings)
+    assert run_once(engine, queue, settings) == 2
+
+
+def test_places_held_by_dead_workers_come_back(
+    shop: Caller, engine: Engine, settings: Settings
+) -> None:
+    backlog(engine, shop, endpoints=1, each=20)
+    assert run_once(engine, FakeQueue(), settings) == 4
+    later(engine, settings.queue_lease + 1)
+    assert run_once(engine, FakeQueue(), settings) == 4
+
+
+def test_looking_for_work_uses_the_indexes(
+    shop: Caller, rival: Caller, engine: Engine, settings: Settings
+) -> None:
+    backlog(engine, rival, endpoints=2, each=50_000)
+    backlog(engine, shop, endpoints=100, each=1)
+    with engine.begin() as connection:
+        connection.execute(text("ANALYZE"))
+        values = {"per_endpoint": 4, "per_account": 8, "most": 100, "lease": 60.0}
+        plan = connection.scalar(text(f"EXPLAIN (ANALYZE, FORMAT JSON) {CLAIM}"), values)
+
+    def steps(node: dict[str, Any]) -> Iterator[tuple[int, str, str]]:
+        if node.get("Relation Name") == "deliveries":
+            rows = node["Actual Rows"] + node.get("Rows Removed by Filter", 0)
+            index = node.get("Index Name", "no index")
+            yield int(rows * node["Actual Loops"]), node["Node Type"], index
+        for child in node.get("Plans", []):
+            yield from steps(child)
+
+    # 100,100 are waiting. A query that looks at all of them would read at least that many.
+    found = sorted(steps(plan[0]["Plan"]), reverse=True)
+    assert sum(rows for rows, *_ in found) < 2_000, found
 
 
 def test_a_full_queue_gets_nothing_more(shop: Caller, engine: Engine, settings: Settings) -> None:
@@ -354,15 +473,15 @@ def test_a_full_queue_gets_nothing_more(shop: Caller, engine: Engine, settings: 
 
 def test_redis_going_down_halfway(shop: Caller, engine: Engine, settings: Settings) -> None:
     shop.add_endpoint()
-    for i in range(5):
+    for i in range(4):
         send_event(shop, str(i))
     queue = FakeQueue(down_after=2)
     with pytest.raises(QueueDown):
         run_once(engine, queue, settings)
     again = FakeQueue()
     later(engine, dispatcher.TRY_AGAIN)
-    assert run_once(engine, again, settings) == 3
-    assert len({job.delivery_id for job in queue.jobs + again.jobs}) == 5
+    assert run_once(engine, again, settings) == 2
+    assert len({job.delivery_id for job in queue.jobs + again.jobs}) == 4
 
 
 @pytest.mark.parametrize("trouble", ["redis", "database"])

@@ -59,7 +59,8 @@ services:
 
   worker:
     <<: *relay
-    command: ["celery", "-A", "relay.worker", "worker", "--loglevel", "INFO", "--concurrency", "4", "--without-gossip", "--without-mingle"]
+    # Twice RELAY_ACCOUNT_LIMIT, so one account can have half of them at most.
+    command: ["celery", "-A", "relay.worker", "worker", "--loglevel", "INFO", "--concurrency", "16", "--without-gossip", "--without-mingle"]
     networks: [default, demo]
 
   # A receiver to try it with. It needs the secret of the endpoint that points to it.

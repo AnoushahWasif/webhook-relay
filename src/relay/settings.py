@@ -37,7 +37,12 @@ class Settings(BaseSettings):
     queue_lease: float = Field(default=120, gt=0)
     queue_limit: int = Field(default=1_000, ge=1)
     batch: int = Field(default=100, ge=1)
-    poll_seconds: float = Field(default=0.5, gt=0)
+    poll_seconds: float = Field(default=0.1, gt=0)
+
+    # How many deliveries one endpoint, and one account, may have handed out at a time. With more
+    # workers than account_limit, an account whose receivers all hang can't hold up the others.
+    endpoint_limit: int = Field(default=4, ge=1)
+    account_limit: int = Field(default=8, ge=1)
 
     @property
     def max_attempts(self) -> int:
