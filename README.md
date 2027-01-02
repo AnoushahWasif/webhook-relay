@@ -6,8 +6,8 @@ Services like this already exist ([Svix](https://github.com/svix/svix-webhooks),
 
 | Question | Result |
 |---|---|
-| Kill any part, 300 times in all. How many of 52,524 accepted events are lost? | [0](docs/CRASHES.md). 115 arrived more than once, always with the same id |
-| The same test on the usual simple design, 200 kills | [1,259 of 33,018 lost](docs/CRASHES.md). The number changes a lot from run to run: 105 in the one before |
+| Kill any part, 300 times in all. How many of 60,847 accepted events are lost? | [0](docs/CRASHES.md). 81 arrived more than once, always with the same id |
+| The same test on the usual simple design, 200 kills | [205 of 32,526 lost](docs/CRASHES.md). The number changes a lot from run to run: 1,259 in the one before |
 | One account's receivers all hang. How long do another account's events take? | [95% arrive within 114 ms](docs/SPEED.md). Without the limits, none arrive within a minute |
 | How many of 50 known tricks reach an internal address? | [0](docs/ATTACKS.md) |
 
