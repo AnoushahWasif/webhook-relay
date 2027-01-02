@@ -24,6 +24,12 @@ class Settings(BaseSettings):
     allowed_networks: Annotated[tuple[IPv4Network | IPv6Network, ...], NoDecode] = ()
     max_event_bytes: int = Field(default=262_144, ge=1_024, le=10_485_760)
 
+    # Requests per second for each account and API process, and how many may come at once.
+    request_rate: float = Field(default=50, gt=0)
+    request_burst: int = Field(default=100, ge=1)
+    # Every event is sent to each of them.
+    max_endpoints: int = Field(default=20, ge=1)
+
     # Seconds to wait after each failed try, so ten tries over about three days. The Standard
     # Webhooks example schedule.
     retry_delays: tuple[Annotated[float, Field(ge=0)], ...] = Field(

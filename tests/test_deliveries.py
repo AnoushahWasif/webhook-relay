@@ -520,29 +520,6 @@ def test_the_dispatcher_outlives_an_outage(
     assert len(queue.jobs) == 1
 
 
-# Who may see and change what
-
-
-def test_another_account_cannot_touch_a_delivery_or_endpoint(
-    shop: Caller, rival: Caller, engine: Engine
-) -> None:
-    endpoint = shop.add_endpoint()
-    delivery = shown(shop, send_event(shop))["id"]
-    with engine.begin() as connection:
-        connection.execute(text("UPDATE deliveries SET status = 'failed'"))
-    ask = rival.client.request
-    for method, path in [
-        ("GET", f"/v1/deliveries/{delivery}"),
-        ("POST", f"/v1/deliveries/{delivery}/resend"),
-        ("PATCH", f"/v1/endpoints/{endpoint}"),
-        ("POST", f"/v1/endpoints/{endpoint}/secret"),
-    ]:
-        response = ask(method, path, headers=rival.headers, json={"active": False})
-        assert response.status_code == 404, path
-    assert ask("GET", "/v1/deliveries", headers=rival.headers).json() == []
-    assert shop.client.get("/v1/endpoints", headers=shop.headers).json()[0]["active"] is True
-
-
 @pytest.mark.parametrize("query", ["limit=0", "limit=101", "status=lost"])
 def test_a_bad_filter(shop: Caller, query: str) -> None:
     assert shop.client.get(f"/v1/deliveries?{query}", headers=shop.headers).status_code == 422

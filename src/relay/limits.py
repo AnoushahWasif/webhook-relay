@@ -1,6 +1,38 @@
+import math
+import threading
+import time
+from collections.abc import Callable
+from uuid import UUID
+
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 TOO_LARGE = b'{"detail":"The request body is too large"}'
+
+
+class RequestLimit:
+    """So many requests a second for each account, and a few more in a burst.
+
+    Counted in this process only, so the real limit is this times the number of API processes.
+    Counting in Redis would be exact, but then no Redis would mean no events accepted.
+    """
+
+    def __init__(
+        self, rate: float, burst: int, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        self._rate, self._burst, self._clock = rate, burst, clock
+        self._left: dict[UUID, tuple[float, float]] = {}  # requests left, and when that was
+        self._lock = threading.Lock()
+
+    def wait(self, account_id: UUID) -> int:
+        """Count a request. 0 if it may go ahead, otherwise the seconds to wait."""
+        with self._lock:
+            now = self._clock()
+            left, since = self._left.get(account_id, (self._burst, now))
+            left = min(self._burst, left + (now - since) * self._rate)
+            if left < 1:
+                return math.ceil((1 - left) / self._rate)
+            self._left[account_id] = left - 1, now
+            return 0
 
 
 class BodyLimit:

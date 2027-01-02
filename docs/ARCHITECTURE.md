@@ -62,6 +62,8 @@ The exact text that will be sent is built once and stored as text, not `jsonb`: 
 
 Every event goes to every active endpoint of the account that sent it. An endpoint added later doesn't get older events.
 
+Each account gets 50 requests a second and API process, with bursts of 100, and a 429 with `Retry-After` beyond that. Counting them in Redis would give one exact limit, but then events couldn't be accepted without Redis. An account can have 20 endpoints on at a time, because every event goes to each of them.
+
 ## Sending a delivery
 
 ```mermaid
