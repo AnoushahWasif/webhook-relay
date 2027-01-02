@@ -442,20 +442,24 @@ def test_places_held_by_dead_workers_come_back(
 def test_looking_for_work_uses_the_indexes(
     shop: Caller, rival: Caller, engine: Engine, settings: Settings
 ) -> None:
-    backlog(engine, rival, endpoints=2, each=20_000)
+    backlog(engine, rival, endpoints=2, each=50_000)
     backlog(engine, shop, endpoints=100, each=1)
     with engine.begin() as connection:
         connection.execute(text("ANALYZE"))
         values = {"per_endpoint": 4, "per_account": 8, "most": 100, "lease": 60.0}
         plan = connection.scalar(text(f"EXPLAIN (ANALYZE, FORMAT JSON) {CLAIM}"), values)
 
-    def read(node: dict[str, Any]) -> int:
-        rows = node["Actual Rows"] + node.get("Rows Removed by Filter", 0)
-        mine = rows * node["Actual Loops"] if node.get("Relation Name") == "deliveries" else 0
-        return int(mine) + sum(read(child) for child in node.get("Plans", []))
+    def steps(node: dict[str, Any]) -> Iterator[tuple[int, str, str]]:
+        if node.get("Relation Name") == "deliveries":
+            rows = node["Actual Rows"] + node.get("Rows Removed by Filter", 0)
+            index = node.get("Index Name", "no index")
+            yield int(rows * node["Actual Loops"]), node["Node Type"], index
+        for child in node.get("Plans", []):
+            yield from steps(child)
 
-    # 40,100 are waiting. A query that looks at all of them would read at least that many.
-    assert read(plan[0]["Plan"]) < 2_000
+    # 100,100 are waiting. A query that looks at all of them would read at least that many.
+    found = sorted(steps(plan[0]["Plan"]), reverse=True)
+    assert sum(rows for rows, *_ in found) < 2_000, found
 
 
 def test_a_full_queue_gets_nothing_more(shop: Caller, engine: Engine, settings: Settings) -> None:
