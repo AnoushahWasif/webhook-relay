@@ -172,6 +172,7 @@ class EndpointOut(BaseModel):
     id: UUID
     url: str
     active: bool
+    failing_since: datetime | None
 
 
 class Secret(BaseModel):
@@ -235,9 +236,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         session.add(endpoint)
         session.commit()
-        return NewEndpointOut(
-            id=endpoint.id, url=endpoint.url, active=endpoint.active, secret=secret
-        )
+        shown = EndpointOut.model_validate(endpoint)
+        return NewEndpointOut(**shown.model_dump(), secret=secret)
 
     @app.post("/v1/endpoints/{endpoint_id}/secret")
     def replace_secret(session: Db, account_id: AccountId, endpoint_id: UUID) -> Secret:
@@ -265,6 +265,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         endpoint = _own_endpoint(session, account_id, endpoint_id)
         if change.active and not endpoint.active:
             _room_for_an_endpoint(session, account_id, settings.max_endpoints)
+            endpoint.failing_since = None
         endpoint.active = change.active
         session.commit()
         return EndpointOut.model_validate(endpoint)

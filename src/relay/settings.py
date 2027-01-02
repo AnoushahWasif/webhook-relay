@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     retry_delays: tuple[Annotated[float, Field(ge=0)], ...] = Field(
         default=(5, 300, 1_800, 7_200, 18_000, 36_000, 50_400, 72_000, 86_400), min_length=1
     )
+    # An endpoint is turned off when nothing has arrived for this long. Five days.
+    turn_off_after: float = Field(default=432_000, gt=0)
     # A try is cut off after this, however slowly the receiver answers.
     send_timeout: float = Field(default=15, gt=0)
     # How long a worker may keep a delivery before it's taken to be dead.

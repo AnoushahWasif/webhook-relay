@@ -47,6 +47,8 @@ class Outcome:
     error: str | None = None
     # Seconds the receiver asked us to wait.
     retry_after: float = 0
+    # False when the receiver was never asked, so it says nothing about the endpoint.
+    asked: bool = True
 
     @property
     def ok(self) -> bool:
@@ -187,16 +189,37 @@ def finish(session: Session, sending: Sending, outcome: Outcome, settings: Setti
     if outcome.ok:
         # Even when the delivery has moved on without this worker: the receiver has the event.
         delivery.status, delivery.claim, delivery.last_error = DELIVERED, None, None
+        session.execute(
+            update(Endpoint)
+            .where(Endpoint.id == delivery.endpoint_id, Endpoint.failing_since.is_not(None))
+            .values(failing_since=None)
+        )
         return
     if delivery.claim != sending.job.claim or delivery.status != PENDING:
         return
     delivery.claim = None
     delivery.last_error = outcome.error or f"HTTP {outcome.status_code}"
+    if outcome.asked:
+        session.execute(
+            update(Endpoint)
+            .where(Endpoint.id == delivery.endpoint_id, Endpoint.failing_since.is_(None))
+            .values(failing_since=func.now())
+        )
     if outcome.status_code == GONE:
         session.get_one(Endpoint, delivery.endpoint_id).active = False
         delivery.status = FAILED
     elif sending.attempt >= settings.max_attempts:
         delivery.status = FAILED
+        # Only here, when an event has had all its tries. Otherwise one failure after a quiet month
+        # would be enough.
+        session.execute(
+            update(Endpoint)
+            .where(
+                Endpoint.id == delivery.endpoint_id,
+                Endpoint.failing_since <= _in(-settings.turn_off_after),
+            )
+            .values(active=False)
+        )
     else:
         delivery.next_attempt_at = _in(wait(sending.attempt, outcome.retry_after, settings))
 

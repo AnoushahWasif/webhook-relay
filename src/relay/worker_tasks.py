@@ -72,5 +72,5 @@ def _try(sending: Sending, settings: Settings) -> Outcome:
     except InvalidToken:
         # Counts as a failed try, so there are days to put the right key back. Never sent unsigned.
         log.error("delivery %s: RELAY_SECRET_KEY can't decrypt its secret", sending.job.delivery_id)
-        return Outcome(datetime.now(UTC), 0, error="the signing secret can't be read")
+        return Outcome(datetime.now(UTC), 0, error="the signing secret can't be read", asked=False)
     return send(sending, secret, settings.send_timeout, settings.allowed_networks)
