@@ -56,6 +56,8 @@ class Endpoint(Base):
     # Encrypted: see signing.py.
     secret: Mapped[bytes]
     active: Mapped[bool] = mapped_column(server_default=text("true"))
+    # The first failure since something last arrived. Empty while it works.
+    failing_since: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 

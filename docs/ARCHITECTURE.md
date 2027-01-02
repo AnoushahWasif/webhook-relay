@@ -86,6 +86,7 @@ stateDiagram-v2
 - **Redis is kept short.** The dispatcher stops at 1,000 waiting jobs. A longer queue would only hold jobs whose time runs out while they wait.
 - **Endpoints and accounts take turns.** At most 4 deliveries of one endpoint and 8 of one account are handed out at a time. With 16 workers, an account whose receivers all hang until the cut-off still leaves half of them to the others. Two such accounts can fill all 16, so run more workers if you have many customers. The query is `CLAIM` in [deliveries.py](../src/relay/deliveries.py).
 - **A place held by a dead worker is free again when its time is up**, so after a crash an endpoint with all four places taken waits up to two minutes. Its events are safe meanwhile.
+- **An endpoint where nothing has arrived for five days is turned off**, but only when one of its events has also used up every try. Without that second rule, one failure after a quiet month would do it. What was still waiting for it is parked and can be sent again. Turning it back on starts the count over.
 - **The receiver's answer is kept as a status code only.** Storing its text would let someone point an endpoint at an internal page and read it in the dashboard.
 
 ## Signing
@@ -140,7 +141,7 @@ The comparison is code I wrote, kept simple and fair: [crash/simple.py](../crash
 | Tampering | A changed body | The signature covers id, time and body |
 | Repudiation | "You never sent it" | Every try is saved with time and answer |
 | Information disclosure | One customer reads another's events; secrets in logs | Every query is limited to the owner, tested; API keys stored as hashes, signing secrets encrypted, both shown once |
-| Denial of service | One slow receiver holds up everyone | Short timeouts, size limits, a limit per endpoint, dead endpoints paused |
+| Denial of service | One slow receiver holds up everyone | Short timeouts, size limits, a limit per endpoint and per account, endpoints that stay dead are turned off |
 | Elevation | An address pointing at the internal network | The address check above, with its attack list in the tests |
 
 ## Limits to say out loud
