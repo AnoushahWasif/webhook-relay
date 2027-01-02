@@ -11,7 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session
@@ -21,10 +21,10 @@ from relay.addresses import Network, may_reach
 from relay.db import make_engine
 from relay.deliveries import resend
 from relay.events import MAX_DEPTH, KeyReused, accept, to_json, too_deep
-from relay.limits import BodyLimit
+from relay.limits import BodyLimit, RequestLimit
 from relay.settings import Settings
 from relay.signing import lock, new_secret
-from relay.tables import Attempt, Delivery, Endpoint, Event
+from relay.tables import Account, Attempt, Delivery, Endpoint, Event
 
 log = logging.getLogger("relay.api")
 
@@ -38,10 +38,12 @@ Db = Annotated[Session, Depends(_session)]
 Bearer = Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]
 
 
-def _account(session: Db, credentials: Bearer) -> UUID:
+def _account(request: Request, session: Db, credentials: Bearer) -> UUID:
     account_id = find_account(session, credentials.credentials) if credentials else None
     if account_id is None:
         raise HTTPException(401, "Missing or unknown API key", {"WWW-Authenticate": "Bearer"})
+    if seconds := request.app.state.requests.wait(account_id):
+        raise HTTPException(429, "Too many requests", {"Retry-After": str(seconds)})
     return account_id
 
 
@@ -83,6 +85,19 @@ def _own_endpoint(session: Session, account_id: UUID, endpoint_id: UUID) -> Endp
     if endpoint is None:
         raise HTTPException(404, "No such endpoint")
     return endpoint
+
+
+def _room_for_an_endpoint(session: Session, account_id: UUID, most: int) -> None:
+    # The lock makes two requests at once count one after the other. Events still get in: saving
+    # one only needs the account to stay.
+    session.scalar(
+        select(Account.id).where(Account.id == account_id).with_for_update(key_share=True)
+    )
+    active = session.scalar(
+        select(func.count()).where(Endpoint.account_id == account_id, Endpoint.active)
+    )
+    if active is None or active >= most:
+        raise HTTPException(409, f"No more than {most} endpoints can be on. Turn one off first")
 
 
 def _own_delivery(session: Session, account_id: UUID, delivery_id: UUID) -> Delivery:
@@ -178,6 +193,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="webhook-relay", lifespan=lifespan)
     app.state.engine = engine
+    app.state.requests = RequestLimit(settings.request_rate, settings.request_burst)
     app.add_middleware(BodyLimit, max_bytes=settings.max_event_bytes)
 
     @app.exception_handler(RequestValidationError)
@@ -212,6 +228,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/v1/endpoints", status_code=201)
     def add_endpoint(session: Db, account_id: AccountId, new: NewEndpoint) -> NewEndpointOut:
         _refuse_internal(new.url, settings.allowed_networks)
+        _room_for_an_endpoint(session, account_id, settings.max_endpoints)
         secret = new_secret()
         endpoint = Endpoint(
             account_id=account_id, url=str(new.url), secret=lock(secret, settings.secret_key)
@@ -246,6 +263,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session: Db, account_id: AccountId, endpoint_id: UUID, change: EndpointChange
     ) -> EndpointOut:
         endpoint = _own_endpoint(session, account_id, endpoint_id)
+        if change.active and not endpoint.active:
+            _room_for_an_endpoint(session, account_id, settings.max_endpoints)
         endpoint.active = change.active
         session.commit()
         return EndpointOut.model_validate(endpoint)

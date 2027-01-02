@@ -266,6 +266,7 @@ def run(design: str, step: str, seed: int, engine: Engine) -> Result:
         "RELAY_SEND_LEASE": "3",
         "RELAY_QUEUE_LEASE": "3",
         "RELAY_POLL_SECONDS": "0.05",
+        "RELAY_REQUEST_RATE": "1000000",  # all the events come from one account
         "SIMPLE_DATABASE_URL": DATABASE.replace("://", "+psycopg://"),
         "SIMPLE_REDIS_URL": REDIS,
         "SIMPLE_RECEIVER": receiver.url,
