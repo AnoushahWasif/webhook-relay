@@ -36,7 +36,7 @@ flowchart LR
     W -->|signed request| G[Address check]
     G --> E[Receiver]
     W -->|result of each try| P
-    P --> U[React dashboard]
+    U[React dashboard] -->|same API, same key| A
 ```
 
 | Part | What it does |
@@ -112,6 +112,15 @@ It sits at the last step, where the connection is opened, so nothing before it h
 
 An address typed as numbers is also refused when it's added, for a quick answer. Names aren't: what they point to can change later.
 
+## Dashboard
+
+A React page that uses the same API and the same keys as everyone else, so it can't see or do anything a key can't. The API serves it, so there's no second address to allow.
+
+- **The key is only in memory.** In the browser's storage it would outlive the visit, and any script that got in could read it later. The price is pasting it again after a reload.
+- **Other people's text is never HTML.** Event types, addresses and errors are shown as text. A content security policy is the second lock: only the page's own files run.
+- **It asks every five seconds** instead of keeping a connection open. That's simpler, and at most two requests each time.
+- **Pages start at a delivery, not at a number,** so new events don't shift what you're reading.
+
 ## Measuring it
 
 | Test | How |
@@ -140,6 +149,7 @@ The comparison is code I wrote, kept simple and fair: [crash/simple.py](../crash
 | Spoofing | Someone fakes an event to the receiver | Every request is signed, with a timestamp against replays |
 | Tampering | A changed body | The signature covers id, time and body |
 | Repudiation | "You never sent it" | Every try is saved with time and answer |
+| Information disclosure, page | Markup in an event type runs in the dashboard and takes the API key | Shown as text only, a strict content security policy, the key is never stored |
 | Information disclosure | One customer reads another's events; secrets in logs | Every query is limited to the owner, tested; API keys stored as hashes, signing secrets encrypted, both shown once |
 | Denial of service | One slow receiver holds up everyone | Short timeouts, size limits, a limit per endpoint and per account, endpoints that stay dead are turned off |
 | Elevation | An address pointing at the internal network | The address check above, with its attack list in the tests |
