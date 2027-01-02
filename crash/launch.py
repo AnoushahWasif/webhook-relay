@@ -101,7 +101,8 @@ def arm(step: Step, count: int) -> None:
     setattr(owner, name, wrapped)
 
 
-WORKER = ["worker", "--loglevel", "WARNING", "--concurrency", "4", "--without-gossip"]
+WORKERS = os.environ.get("WORKERS", "4")
+WORKER = ["worker", "--loglevel", "WARNING", "--concurrency", WORKERS, "--without-gossip"]
 WORKER += ["--without-mingle"]
 
 
