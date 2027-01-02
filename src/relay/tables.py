@@ -63,7 +63,10 @@ class Endpoint(Base):
 
 class Event(Base):
     __tablename__ = "events"
-    __table_args__ = (UniqueConstraint("account_id", "idempotency_key"),)
+    __table_args__ = (
+        UniqueConstraint("account_id", "idempotency_key"),
+        Index("ix_events_newest", "account_id", "created_at", "id"),
+    )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     account_id: Mapped[UUID] = mapped_column(ForeignKey("accounts.id"))
@@ -92,6 +95,7 @@ class Delivery(Base):
             "endpoint_id",
             postgresql_where=text("status = 'pending' AND claim IS NOT NULL"),
         ),
+        Index("ix_deliveries_failed", "endpoint_id", postgresql_where=text("status = 'failed'")),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
