@@ -135,7 +135,7 @@ function One(props: {
         <span className="where">{endpoint.url}</span>
         {endpoint.failing_since && (
           <span className="soft">
-            Nothing has arrived since a failure <When at={endpoint.failing_since} />.
+            First failed <When at={endpoint.failing_since} />, and nothing has arrived since.
             {!endpoint.active && ' It gets no events until you turn it on.'}
           </span>
         )}
