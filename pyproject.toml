@@ -34,6 +34,8 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/relay"]
+# Built from web/, so git ignores it, and hatch leaves out what git ignores.
+artifacts = ["src/relay/page"]
 
 [tool.uv]
 # Nothing published in the last week is resolved: hijacked releases are usually caught and
